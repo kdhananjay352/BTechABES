@@ -27,7 +27,7 @@
 
 ### Objectives
 
-- Extract 128-dimensional facial feature encodings from uploaded reference photos upon registration.
+- Extract 512-dimensional facial feature encodings from uploaded reference photos upon registration.
 - Store face encodings securely (as `.npy` binary vector files or serialized arrays in DB).
 - Create a reusable encoding loader service to keep active embeddings in memory for fast lookup.
 
