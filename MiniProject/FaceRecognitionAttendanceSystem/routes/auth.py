@@ -11,11 +11,13 @@ from werkzeug.utils import secure_filename
 from extensions import db
 # Ensure Department and Course are imported
 from models import User, Student, FacultyStaff, Department, Course
+from services.notifications import create_notification
 from services.face_detection import extract_face_encoding, save_encoding
 from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.security import generate_password_hash
 from itsdangerous import URLSafeTimedSerializer, SignatureExpired, BadTimeSignature
-from rate_limiter import limiter
+from rate_limiter import get_remote_address, limiter
+from services.email import EmailDeliveryError, deliver_password_reset_email
 
 
 auth_bp = Blueprint('auth', __name__)
@@ -79,7 +81,7 @@ def generate_random_captcha():
 
 
 @auth_bp.route('/login', methods=['GET', 'POST'])
-@limiter.limit("8 per minute", key_func=lambda: request.remote_addr)
+@limiter.limit("8 per minute", key_func=get_remote_address)
 def login():
     """Login route with role validation and captcha verification."""
     if current_user.is_authenticated:
@@ -198,7 +200,7 @@ def refresh_captcha():
 # REGISTER ROUTE
 # ==============================================================================
 @auth_bp.route('/register', methods=['GET', 'POST'])
-@limiter.limit("5 per minute", key_func=lambda: request.remote_addr)
+@limiter.limit("5 per minute", key_func=get_remote_address)
 def register():
     if request.method == 'POST':
         role = request.form.get('role')
@@ -480,35 +482,63 @@ def get_reset_serializer():
 
 
 @auth_bp.route('/forgot-password', methods=['GET', 'POST'])
-@limiter.limit("5 per minute", key_func=lambda: request.remote_addr)
+@limiter.limit("5 per minute", key_func=get_remote_address)
 def forgot_password():
     if request.method == 'POST':
         email = request.form.get('email', '').strip().lower()
+        if not email:
+            flash('Please enter your email address.', 'danger')
+            return render_template('forgot_password.html', email=email)
+
         user = User.query.filter_by(email=email).first()
+        if user is None:
+            flash('Email address not found. Please check it and try again.', 'danger')
+            return render_template('forgot_password.html', email=email)
 
-        if user:
-            # 1. Generate a secure token valid for 3600 seconds (1 hour)
-            s = get_reset_serializer()
-            token = s.dumps(user.email, salt='password-reset-salt')
+        # Generate a secure token valid for 3600 seconds (1 hour).
+        s = get_reset_serializer()
+        token = s.dumps(user.email, salt='password-reset-salt')
 
-            # 2. Create the reset link
-            reset_link = url_for('auth.reset_password',
-                                 token=token, _external=True)
+        reset_path = url_for('auth.reset_password', token=token)
+        reset_link = f"{current_app.config['PUBLIC_BASE_URL']}{reset_path}"
 
-            # 3. TODO: Send the email!
-            # You will need to configure Flask-Mail or an API like SendGrid here.
-            print(f"DEBUG: Send this link to {user.email}: {reset_link}")
+        try:
+            delivery_mode = deliver_password_reset_email(user.email, reset_link)
+        except EmailDeliveryError:
+            current_app.logger.exception(
+                'Password reset email delivery failed.'
+            )
+            flash(
+                'Unable to send password reset instructions right now. '
+                'Please try again later.',
+                'danger',
+            )
+            return render_template('forgot_password.html', email=email)
 
-        # Security Best Practice: Always show the same success message whether the
-        # email exists or not, to prevent hackers from "guessing" valid emails.
-        flash('If an account with that email exists, a password reset link has been sent.', 'info')
+        if delivery_mode == 'console':
+            message = (
+                'Password reset instructions for your registered email were '
+                'generated. Please check the application console for the link.'
+            )
+        elif delivery_mode == 'both':
+            message = (
+                'Password reset instructions have been sent to your registered '
+                'email address. Please check your inbox. A development preview '
+                'is also available in the console.'
+            )
+        else:
+            message = (
+                'Password reset instructions have been sent to your registered '
+                'email address. Please check your inbox.'
+            )
+        flash(message, 'success')
         return redirect(url_for('auth.login'))
 
     return render_template('forgot_password.html')
 
 
 @auth_bp.route('/reset-password/<token>', methods=['GET', 'POST'])
-@limiter.limit("5 per minute", key_func=lambda: request.remote_addr)
+@limiter.limit("5 per minute", key_func=get_remote_address)
 def reset_password(token):
     s = get_reset_serializer()
     try:
@@ -538,6 +568,12 @@ def reset_password(token):
         # Hash the new password through the model so password metadata is updated too.
         try:
             user.set_password(new_password)
+            create_notification(
+                user_id=user.id,
+                category='security',
+                title='Password reset completed',
+                message='Your account password was reset successfully.',
+            )
             db.session.commit()
         except SQLAlchemyError:
             db.session.rollback()

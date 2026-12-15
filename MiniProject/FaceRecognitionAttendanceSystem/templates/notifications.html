@@ -1,0 +1,136 @@
+{% extends "base.html" %}
+
+{% block title %}Notifications | Attendance System{% endblock %}
+
+{% block header_actions %}
+<a
+  href="{{ url_for('main.attendance') }}"
+  class="btn btn-outline-light fw-semibold btn-header border-0 justify-content-start px-3"
+>
+  <i class="fa-solid fa-camera me-2" style="width: 20px; text-align: center"></i>
+  Attendance
+</a>
+{% include "components/notification_dropdown.html" %}
+{% endblock %}
+
+{% block content %}
+<main class="container py-4">
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+    <div>
+      <h1 class="h3 mb-1">Notifications</h1>
+      <p class="text-muted mb-0">Your uncleared notifications, with the newest shown first.</p>
+    </div>
+    <div class="d-flex flex-wrap gap-2">
+      {% if notification_unread_count %}
+      <form method="post" action="{{ url_for('main.mark_all_notifications_read') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+        <button type="submit" class="btn btn-outline-primary">
+          <i class="fa-solid fa-check-double me-1" aria-hidden="true"></i>Mark all as read
+        </button>
+      </form>
+      {% endif %}
+      {% if notifications %}
+      <form method="post" action="{{ url_for('main.clear_all_notifications') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+        <button type="submit" class="btn btn-outline-secondary">
+          <i class="fa-solid fa-box-archive me-1" aria-hidden="true"></i>Clear all
+        </button>
+      </form>
+      {% endif %}
+    </div>
+  </div>
+
+  {% if user.role|lower == 'admin' %}
+  <details class="card shadow-sm border-0 mb-4">
+    <summary class="card-header bg-body-tertiary fw-semibold">
+      <i class="fa-solid fa-bullhorn text-primary me-2"></i>Send an announcement to all active users
+    </summary>
+    <div class="card-body">
+      <form method="post" action="{{ url_for('main.broadcast_notification') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+        <div class="mb-3">
+          <label for="announcement-title" class="form-label">Title</label>
+          <input
+            id="announcement-title"
+            name="title"
+            class="form-control"
+            maxlength="120"
+            required
+          />
+        </div>
+        <div class="mb-3">
+          <label for="announcement-message" class="form-label">Message</label>
+          <textarea
+            id="announcement-message"
+            name="message"
+            class="form-control"
+            rows="3"
+            maxlength="2000"
+            required
+          ></textarea>
+        </div>
+        <button type="submit" class="btn btn-primary">
+          <i class="fa-solid fa-paper-plane me-1"></i>Send announcement
+        </button>
+      </form>
+    </div>
+  </details>
+  {% endif %}
+
+  {% if notifications %}
+  <div class="d-grid gap-3">
+    {% for notification in notifications %}
+    <article class="card shadow-sm border-0 {% if notification.status == 'unread' %}border-start border-4 border-primary{% endif %}">
+      <div class="card-body">
+        <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-2">
+          <div class="d-flex flex-wrap align-items-center gap-2">
+            {% if notification.category == 'attendance' %}
+            <span class="badge text-bg-primary">Attendance</span>
+            {% elif notification.category == 'security' %}
+            <span class="badge text-bg-warning">Security</span>
+            {% else %}
+            <span class="badge text-bg-info">Announcement</span>
+            {% endif %}
+            <span class="badge {% if notification.status == 'unread' %}text-bg-danger{% else %}text-bg-secondary{% endif %}">
+              {{ notification.status|capitalize }}
+            </span>
+          </div>
+          <time class="small text-muted" datetime="{{ notification.created_at.isoformat() }}">
+            {{ notification.created_at.strftime('%b %d, %Y at %I:%M %p') }}
+          </time>
+        </div>
+
+        <h2 class="h6 mb-2">{{ notification.title }}</h2>
+        <p class="text-muted mb-3">{{ notification.message }}</p>
+
+        <div class="d-flex flex-wrap justify-content-end gap-2">
+          {% if notification.status == 'unread' %}
+          <form method="post" action="{{ url_for('main.mark_notification_read', notification_id=notification.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+            <button type="submit" class="btn btn-sm btn-outline-primary">
+              <i class="fa-solid fa-check me-1" aria-hidden="true"></i>Mark as read
+            </button>
+          </form>
+          {% endif %}
+          <form method="post" action="{{ url_for('main.clear_notification', notification_id=notification.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+            <button type="submit" class="btn btn-sm btn-outline-secondary">
+              <i class="fa-solid fa-box-archive me-1" aria-hidden="true"></i>Clear
+            </button>
+          </form>
+        </div>
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="card border-0 shadow-sm">
+    <div class="card-body text-center py-5">
+      <i class="fa-regular fa-bell-slash fa-2x text-muted mb-3"></i>
+      <h2 class="h5">You're all caught up</h2>
+      <p class="text-muted mb-0">New attendance updates and announcements will appear here.</p>
+    </div>
+  </div>
+  {% endif %}
+</main>
+{% endblock %}

@@ -602,6 +602,42 @@ header.navbar {
     pointer-events: none;
 }
 
+.face-guide-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+}
+
+.face-guide-frame {
+    width: clamp(150px, 34%, 260px);
+    height: min(72%, 320px);
+    min-height: 160px;
+    border: 2px dashed rgba(255, 255, 255, 0.9);
+    border-radius: 50% / 44%;
+    box-shadow:
+        0 0 0 999px rgba(15, 23, 42, 0.12),
+        inset 0 0 18px rgba(255, 255, 255, 0.08);
+}
+
+.face-guide-label {
+    position: absolute;
+    top: 0.75rem;
+    left: 50%;
+    transform: translateX(-50%);
+    max-width: calc(100% - 1.5rem);
+    padding: 0.35rem 0.7rem;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.78);
+    color: #fff;
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-align: center;
+}
+
 @keyframes scan {
     0% {
         top: 0%;

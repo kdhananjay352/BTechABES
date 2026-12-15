@@ -1,13 +1,13 @@
 from datetime import datetime, date
 from flask_login import UserMixin
 from werkzeug.security import generate_password_hash, check_password_hash
-from extensions import db, login_manager
-from sqlalchemy import UniqueConstraint
+from extensions import Model, db, login_manager
+from sqlalchemy import CheckConstraint, Index, UniqueConstraint
 
 # ==============================================================================
 # 1. CORE AUTHENTICATION USER MODEL
 # ==============================================================================
-class User(UserMixin, db.Model):
+class User(UserMixin, Model):
     """Core authentication user model."""
     __tablename__ = 'users'
 
@@ -17,7 +17,7 @@ class User(UserMixin, db.Model):
     password_hash = db.Column(db.String(255), nullable=False)
     # 'student', 'faculty', 'staff', 'admin'
     role = db.Column(db.String(20), nullable=False)
-    is_active = db.Column(db.Boolean, default=True)
+    is_active = db.Column(db.Boolean, default=True)  # pyright: ignore[reportIncompatibleMethodOverride]
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     password_updated_at = db.Column(db.DateTime, default=datetime.utcnow)
 
@@ -46,7 +46,7 @@ class User(UserMixin, db.Model):
 # ==============================================================================
 # 2. REFERENCE TABLES (Departments & Courses)
 # ==============================================================================
-class Department(db.Model):
+class Department(Model):
     """Department model for standardizing faculty departments and course groupings."""
     __tablename__ = 'departments'
 
@@ -58,7 +58,7 @@ class Department(db.Model):
     faculty_members = db.relationship('FacultyStaff', backref='department_info', lazy=True)
 
 
-class Course(db.Model):
+class Course(Model):
     """Course model for standardizing student branches and admission types."""
     __tablename__ = 'courses'
 
@@ -74,7 +74,7 @@ class Course(db.Model):
 # ==============================================================================
 # 3. STUDENT PROFILE ENTITY
 # ==============================================================================
-class Student(db.Model):
+class Student(Model):
     """Student profile model for storing student information."""
     __tablename__ = 'students'
 
@@ -104,7 +104,7 @@ class Student(db.Model):
 # ==============================================================================
 # 4. FACULTY & STAFF PROFILE ENTITY
 # ==============================================================================
-class FacultyStaff(db.Model):
+class FacultyStaff(Model):
     """FacultyStaff model for storing faculty staff information."""
     __tablename__ = 'faculty_staff'
 
@@ -133,7 +133,7 @@ class FacultyStaff(db.Model):
 # ==============================================================================
 # 5. ATTENDANCE RECORD ENTITY
 # ==============================================================================
-class AttendanceRecord(db.Model):
+class AttendanceRecord(Model):
     """Attendance record model for storing time-in/time-out attendance information."""
     __tablename__ = 'attendance_records'
     __table_args__ = (
@@ -151,7 +151,98 @@ class AttendanceRecord(db.Model):
     total_hours = db.Column(db.Float, nullable=True)
 
 
-class SystemSetting(db.Model):
+class Holiday(Model):
+    """A date range that applies as a holiday to all account roles."""
+    __tablename__ = 'holidays'
+    __table_args__ = (
+        CheckConstraint('end_date >= start_date', name='ck_holidays_date_range'),
+        Index('ix_holidays_start_end', 'start_date', 'end_date'),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(120), nullable=False)
+    start_date = db.Column(db.Date, nullable=False)
+    end_date = db.Column(db.Date, nullable=False)
+    remarks = db.Column(db.Text, nullable=True)
+    created_by_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+
+class LeaveRequest(Model):
+    """A user's leave request and its administrator review state."""
+    __tablename__ = 'leave_requests'
+    __table_args__ = (
+        CheckConstraint(
+            'end_date >= start_date',
+            name='ck_leave_requests_date_range',
+        ),
+        Index(
+            'ix_leave_requests_user_status_dates',
+            'user_id',
+            'status',
+            'start_date',
+            'end_date',
+        ),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    submitted_by_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    start_date = db.Column(db.Date, nullable=False)
+    end_date = db.Column(db.Date, nullable=False)
+    reason = db.Column(db.String(240), nullable=False)
+    remarks = db.Column(db.Text, nullable=True)
+    status = db.Column(db.String(16), nullable=False, default='pending')
+    admin_remarks = db.Column(db.Text, nullable=True)
+    reviewed_by_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=True)
+    reviewed_at = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = db.Column(
+        db.DateTime,
+        nullable=False,
+        default=datetime.utcnow,
+        onupdate=datetime.utcnow,
+    )
+
+
+class AttendanceNote(Model):
+    """An administrator-managed remark attached to an attendance record."""
+    __tablename__ = 'attendance_notes'
+
+    id = db.Column(db.Integer, primary_key=True)
+    attendance_record_id = db.Column(
+        db.Integer,
+        db.ForeignKey('attendance_records.id'),
+        nullable=False,
+        unique=True,
+    )
+    note = db.Column(db.String(500), nullable=False)
+    updated_by_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+
+class Notification(Model):
+    """A user-specific in-app notification and its inbox status."""
+    __tablename__ = 'notifications'
+    __table_args__ = (
+        Index(
+            'ix_notifications_user_status_created',
+            'user_id',
+            'status',
+            'created_at',
+        ),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    category = db.Column(db.String(24), nullable=False)
+    title = db.Column(db.String(120), nullable=False)
+    message = db.Column(db.Text, nullable=False)
+    status = db.Column(db.String(16), nullable=False, default='unread')
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+
+class SystemSetting(Model):
     """Persistent application-wide configuration values."""
     __tablename__ = 'system_settings'
 

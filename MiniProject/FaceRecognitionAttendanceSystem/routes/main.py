@@ -1,30 +1,116 @@
 import csv
 import io
 import os
+import secrets
+import time
+from functools import wraps
+from threading import RLock
 from uuid import uuid4
 import cv2
 import numpy as np
 from datetime import datetime, date
 from flask import Blueprint, render_template, redirect, url_for, request, Response, jsonify, current_app, flash
 from flask_login import login_required, current_user
-from sqlalchemy import false, func, or_
+from sqlalchemy import and_, false, func, or_
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from extensions import db
-from models import User, Student, FacultyStaff, AttendanceRecord, Course, Department, SystemSetting
+from models import (
+    AttendanceNote,
+    User,
+    Student,
+    FacultyStaff,
+    AttendanceRecord,
+    Holiday,
+    LeaveRequest,
+    Notification,
+    Course,
+    Department,
+    SystemSetting,
+)
 # Import your existing custom face detection service
-from services.face_detection import compare_encodings, extract_face_encoding
+from services.face_detection import (
+    FaceAnalysisError,
+    FaceLivenessError,
+    compare_encodings,
+    estimate_face_yaw,
+    extract_face_encoding,
+)
+from services.email import (
+    EmailDeliveryError,
+    EmailSettingsUpdate,
+    PasswordResetEmailSettings,
+    load_password_reset_settings,
+    save_password_reset_settings,
+)
+from services.notifications import (
+    create_notification,
+    recent_notifications,
+    unread_notification_count,
+)
 from flask import render_template, request, flash, redirect, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
-from rate_limiter import limiter
+from rate_limiter import get_remote_address, limiter
 
 
 main_bp = Blueprint('main', __name__)
+
+
+def admin_required(view_func):
+    """Restrict calendar management endpoints to system administrators."""
+    @wraps(view_func)
+    @login_required
+    def wrapped_view(*args, **kwargs):
+        if (current_user.role or '').strip().lower() != 'admin':
+            flash(
+                'Only administrators can manage holidays and leave records.',
+                'danger',
+            )
+            return redirect(url_for('main.attendance_calendar'))
+        return view_func(*args, **kwargs)
+
+    return wrapped_view
+
 
 # ==============================================================================
 # GLOBAL CAMERA FRAME STATE
 # ==============================================================================
 # Holds the latest frame for each active authenticated camera stream.
 global_frames = {}
+liveness_challenges = {}
+liveness_challenges_lock = RLock()
+LIVENESS_CHALLENGE_TTL_SECONDS = 45
+LIVENESS_BASELINE_LIMIT = 0.35
+LIVENESS_TURN_THRESHOLD = 0.16
+LIVENESS_CENTER_TOLERANCE = 0.10
+LIVENESS_RETURN_DISTANCE = 0.12
+
+
+def _get_liveness_challenge(challenge_id):
+    if not isinstance(challenge_id, str):
+        return None
+
+    with liveness_challenges_lock:
+        challenge = liveness_challenges.get(challenge_id)
+        if not isinstance(challenge, dict) or challenge.get('user_id') != current_user.id:
+            return None
+
+        started_at = challenge.get('started_at')
+        if not isinstance(started_at, (int, float)):
+            liveness_challenges.pop(challenge_id, None)
+            return None
+        if time.time() - started_at > LIVENESS_CHALLENGE_TTL_SECONDS:
+            liveness_challenges.pop(challenge_id, None)
+            return None
+        return dict(challenge)
+
+
+def _consume_liveness_challenge(challenge_id):
+    with liveness_challenges_lock:
+        challenge = _get_liveness_challenge(challenge_id)
+        if challenge is None or challenge.get('next_step') != 'complete':
+            return False
+        liveness_challenges.pop(challenge_id, None)
+        return True
 
 
 def generate_frames(user_id, camera_source='0'):
@@ -132,9 +218,9 @@ def attendance():
             print(f"Query Error: {e}")
             teacher_stats['branch_students_present'] = 0
 
-        except Exception as e:
-            print(f"Query Error: {e}")
-            teacher_stats['branch_students_present'] = 0
+    notification_preview, notification_preview_has_more = recent_notifications(
+        current_user.id
+    )
 
     # 4. Return everything to the frontend
     return render_template(
@@ -142,7 +228,651 @@ def attendance():
         user=current_user,
         my_attendance=my_attendance,
         admin_stats=admin_stats,
-        teacher_stats=teacher_stats
+        teacher_stats=teacher_stats,
+        notification_unread_count=unread_notification_count(current_user.id),
+        notification_preview=notification_preview,
+        notification_preview_has_more=notification_preview_has_more,
+    )
+
+
+@main_bp.route('/notifications')
+@login_required
+def notifications():
+    notification_query = Notification.query.filter(
+        Notification.user_id == current_user.id,
+        Notification.status != 'cleared',
+    )
+    all_notifications = notification_query.order_by(
+        Notification.created_at.desc(),
+        Notification.id.desc(),
+    ).all()
+    notification_preview, notification_preview_has_more = recent_notifications(
+        current_user.id
+    )
+
+    return render_template(
+        'notifications.html',
+        user=current_user,
+        notifications=all_notifications,
+        notification_unread_count=unread_notification_count(current_user.id),
+        notification_preview=notification_preview,
+        notification_preview_has_more=notification_preview_has_more,
+    )
+
+
+def _notification_return_url():
+    if request.form.get('return_to') == 'attendance':
+        return url_for('main.attendance')
+    return url_for('main.notifications')
+
+
+@main_bp.route('/notifications/<int:notification_id>/read', methods=['POST'])
+@login_required
+def mark_notification_read(notification_id):
+    notification = Notification.query.filter_by(
+        id=notification_id,
+        user_id=current_user.id,
+    ).first()
+    if notification is None or notification.status == 'cleared':
+        flash('That notification is no longer in your inbox.', 'warning')
+        return redirect(_notification_return_url())
+
+    if notification.status == 'unread':
+        notification.status = 'read'
+        try:
+            db.session.commit()
+        except SQLAlchemyError:
+            db.session.rollback()
+            current_app.logger.exception('Unable to mark notification as read.')
+            flash('Unable to update that notification. Please try again.', 'danger')
+            return redirect(_notification_return_url())
+
+    flash('Notification marked as read.', 'success')
+    return redirect(_notification_return_url())
+
+
+@main_bp.route('/notifications/read-all', methods=['POST'])
+@login_required
+def mark_all_notifications_read():
+    try:
+        Notification.query.filter_by(
+            user_id=current_user.id,
+            status='unread',
+        ).update({'status': 'read'}, synchronize_session=False)
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception('Unable to mark notifications as read.')
+        flash('Unable to update notifications. Please try again.', 'danger')
+        return redirect(_notification_return_url())
+
+    flash('All notifications marked as read.', 'success')
+    return redirect(_notification_return_url())
+
+
+@main_bp.route('/notifications/<int:notification_id>/clear', methods=['POST'])
+@login_required
+def clear_notification(notification_id):
+    notification = Notification.query.filter_by(
+        id=notification_id,
+        user_id=current_user.id,
+    ).first()
+    if notification is None or notification.status == 'cleared':
+        flash('That notification is no longer in your inbox.', 'warning')
+        return redirect(_notification_return_url())
+
+    notification.status = 'cleared'
+    try:
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception('Unable to archive notification.')
+        flash('Unable to clear that notification. Please try again.', 'danger')
+        return redirect(_notification_return_url())
+
+    flash('Notification cleared from your inbox.', 'success')
+    return redirect(_notification_return_url())
+
+
+@main_bp.route('/notifications/clear-all', methods=['POST'])
+@login_required
+def clear_all_notifications():
+    try:
+        Notification.query.filter(
+            Notification.user_id == current_user.id,
+            Notification.status != 'cleared',
+        ).update({'status': 'cleared'}, synchronize_session=False)
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception('Unable to clear notifications.')
+        flash('Unable to clear notifications. Please try again.', 'danger')
+        return redirect(_notification_return_url())
+
+    flash('All notifications cleared from your inbox.', 'success')
+    return redirect(_notification_return_url())
+
+
+@main_bp.route('/notifications/broadcast', methods=['POST'])
+@login_required
+def broadcast_notification():
+    if (current_user.role or '').strip().lower() != 'admin':
+        flash('Only administrators can send announcements.', 'danger')
+        return redirect(url_for('main.notifications'))
+
+    title = request.form.get('title', '').strip()
+    message = request.form.get('message', '').strip()
+    if not title or len(title) > 120 or not message or len(message) > 2000:
+        flash(
+            'Enter a title (up to 120 characters) and message (up to 2000 characters).',
+            'warning',
+        )
+        return redirect(url_for('main.notifications'))
+
+    try:
+        recipient_ids = User.query.filter_by(
+            is_active=True
+        ).with_entities(User.id).all()
+        for (recipient_id,) in recipient_ids:
+            create_notification(
+                user_id=recipient_id,
+                category='announcement',
+                title=title,
+                message=message,
+            )
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception('Unable to broadcast notification.')
+        flash('Unable to send the announcement. Please try again.', 'danger')
+        return redirect(url_for('main.notifications'))
+
+    flash(
+        f'Announcement sent to {len(recipient_ids)} active account(s).',
+        'success',
+    )
+    return redirect(url_for('main.notifications'))
+
+
+@main_bp.route('/attendance-calendar')
+@login_required
+def attendance_calendar():
+    is_admin = (current_user.role or '').strip().lower() == 'admin'
+    leave_query = db.session.query(LeaveRequest, User).join(
+        User,
+        User.id == LeaveRequest.user_id,
+    )
+    if not is_admin:
+        leave_query = leave_query.filter(
+            LeaveRequest.user_id == current_user.id
+        )
+
+    return render_template(
+        'attendance_calendar.html',
+        user=current_user,
+        is_admin=is_admin,
+        holidays=Holiday.query.order_by(
+            Holiday.start_date.desc(),
+            Holiday.id.desc(),
+        ).all(),
+        leave_requests=leave_query.order_by(
+            LeaveRequest.created_at.desc(),
+            LeaveRequest.id.desc(),
+        ).all(),
+        eligible_users=(
+            User.query.filter_by(is_active=True)
+            .order_by(User.role.asc(), User.username.asc())
+            .all()
+            if is_admin
+            else []
+        ),
+    )
+
+
+def _calendar_redirect():
+    return redirect(url_for('main.attendance_calendar'))
+
+
+def _calendar_date_range():
+    try:
+        start_date = date.fromisoformat(
+            request.form.get('start_date', '').strip()
+        )
+        end_date = date.fromisoformat(
+            request.form.get('end_date', '').strip()
+        )
+    except ValueError:
+        return None, None
+    return start_date, end_date
+
+
+def _holiday_overlaps(start_date, end_date, exclude_id=None):
+    query = Holiday.query.filter(
+        Holiday.start_date <= end_date,
+        Holiday.end_date >= start_date,
+    )
+    if exclude_id is not None:
+        query = query.filter(Holiday.id != exclude_id)
+    return query.first() is not None
+
+
+def _approved_leave_overlaps(user_id, start_date, end_date, exclude_id=None):
+    query = LeaveRequest.query.filter(
+        LeaveRequest.user_id == user_id,
+        LeaveRequest.status == 'approved',
+        LeaveRequest.start_date <= end_date,
+        LeaveRequest.end_date >= start_date,
+    )
+    if exclude_id is not None:
+        query = query.filter(LeaveRequest.id != exclude_id)
+    return query.first() is not None
+
+
+@main_bp.route('/attendance-calendar/holidays/create', methods=['POST'])
+@admin_required
+def create_holiday():
+    name = request.form.get('name', '').strip()
+    remarks = request.form.get('remarks', '').strip()
+    start_date, end_date = _calendar_date_range()
+    if (
+        not name
+        or len(name) > 120
+        or start_date is None
+        or end_date is None
+        or end_date < start_date
+        or len(remarks) > 2000
+    ):
+        flash('Enter a holiday name, valid date range, and remarks up to 2000 characters.', 'warning')
+        return _calendar_redirect()
+    if _holiday_overlaps(start_date, end_date):
+        flash('Holiday dates cannot overlap an existing holiday.', 'warning')
+        return _calendar_redirect()
+
+    try:
+        db.session.add(
+            Holiday(
+                name=name,
+                start_date=start_date,
+                end_date=end_date,
+                remarks=remarks or None,
+                created_by_id=current_user.id,
+            )
+        )
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception('Unable to create holiday.')
+        flash('Unable to save the holiday. Please try again.', 'danger')
+        return _calendar_redirect()
+
+    flash('Holiday added to the calendar.', 'success')
+    return _calendar_redirect()
+
+
+@main_bp.route(
+    '/attendance-calendar/holidays/<int:holiday_id>/edit',
+    methods=['POST'],
+)
+@admin_required
+def edit_holiday(holiday_id):
+    holiday = db.session.get(Holiday, holiday_id)
+    if holiday is None:
+        flash('The selected holiday could not be found.', 'warning')
+        return _calendar_redirect()
+
+    name = request.form.get('name', '').strip()
+    remarks = request.form.get('remarks', '').strip()
+    start_date, end_date = _calendar_date_range()
+    if (
+        not name
+        or len(name) > 120
+        or start_date is None
+        or end_date is None
+        or end_date < start_date
+        or len(remarks) > 2000
+    ):
+        flash('Enter a holiday name, valid date range, and remarks up to 2000 characters.', 'warning')
+        return _calendar_redirect()
+    if _holiday_overlaps(start_date, end_date, exclude_id=holiday.id):
+        flash('Holiday dates cannot overlap another holiday.', 'warning')
+        return _calendar_redirect()
+
+    holiday.name = name
+    holiday.start_date = start_date
+    holiday.end_date = end_date
+    holiday.remarks = remarks or None
+    try:
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception('Unable to update holiday.')
+        flash('Unable to update the holiday. Please try again.', 'danger')
+        return _calendar_redirect()
+
+    flash('Holiday updated.', 'success')
+    return _calendar_redirect()
+
+
+@main_bp.route(
+    '/attendance-calendar/holidays/<int:holiday_id>/delete',
+    methods=['POST'],
+)
+@admin_required
+def delete_holiday(holiday_id):
+    holiday = db.session.get(Holiday, holiday_id)
+    if holiday is None:
+        flash('The selected holiday could not be found.', 'warning')
+        return _calendar_redirect()
+
+    db.session.delete(holiday)
+    try:
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception('Unable to delete holiday.')
+        flash('Unable to delete the holiday. Please try again.', 'danger')
+        return _calendar_redirect()
+
+    flash('Holiday removed from the calendar.', 'success')
+    return _calendar_redirect()
+
+
+@main_bp.route('/attendance-calendar/leave-requests/create', methods=['POST'])
+@login_required
+def submit_leave_request():
+    reason = request.form.get('reason', '').strip()
+    remarks = request.form.get('remarks', '').strip()
+    start_date, end_date = _calendar_date_range()
+    if (
+        not reason
+        or len(reason) > 240
+        or start_date is None
+        or end_date is None
+        or end_date < start_date
+        or len(remarks) > 2000
+    ):
+        flash('Enter a reason, valid date range, and remarks up to 2000 characters.', 'warning')
+        return _calendar_redirect()
+
+    overlap = LeaveRequest.query.filter(
+        LeaveRequest.user_id == current_user.id,
+        LeaveRequest.status.in_(('pending', 'approved')),
+        LeaveRequest.start_date <= end_date,
+        LeaveRequest.end_date >= start_date,
+    ).first()
+    if overlap:
+        flash('These dates overlap an existing pending or approved leave.', 'warning')
+        return _calendar_redirect()
+
+    try:
+        db.session.add(
+            LeaveRequest(
+                user_id=current_user.id,
+                submitted_by_id=current_user.id,
+                start_date=start_date,
+                end_date=end_date,
+                reason=reason,
+                remarks=remarks or None,
+                status='pending',
+            )
+        )
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception('Unable to submit leave request.')
+        flash('Unable to submit your leave request. Please try again.', 'danger')
+        return _calendar_redirect()
+
+    flash('Leave request submitted for administrator review.', 'success')
+    return _calendar_redirect()
+
+
+@main_bp.route(
+    '/attendance-calendar/leaves/create',
+    methods=['POST'],
+)
+@admin_required
+def create_approved_leave():
+    try:
+        user_id = int(request.form.get('user_id', ''))
+    except (TypeError, ValueError):
+        user_id = 0
+    target_user = db.session.get(User, user_id)
+    reason = request.form.get('reason', '').strip()
+    remarks = request.form.get('remarks', '').strip()
+    start_date, end_date = _calendar_date_range()
+    if (
+        target_user is None
+        or not target_user.is_active
+        or not reason
+        or len(reason) > 240
+        or start_date is None
+        or end_date is None
+        or end_date < start_date
+        or len(remarks) > 2000
+    ):
+        flash('Choose an active user and enter a reason and valid date range.', 'warning')
+        return _calendar_redirect()
+    if _approved_leave_overlaps(target_user.id, start_date, end_date):
+        flash('These dates overlap another approved leave for this account.', 'warning')
+        return _calendar_redirect()
+
+    now = datetime.utcnow()
+    try:
+        db.session.add(
+            LeaveRequest(
+                user_id=target_user.id,
+                submitted_by_id=current_user.id,
+                start_date=start_date,
+                end_date=end_date,
+                reason=reason,
+                remarks=remarks or None,
+                status='approved',
+                admin_remarks='Created directly by an administrator.',
+                reviewed_by_id=current_user.id,
+                reviewed_at=now,
+            )
+        )
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception('Unable to mark user leave.')
+        flash('Unable to create the leave record. Please try again.', 'danger')
+        return _calendar_redirect()
+
+    flash('Approved leave recorded.', 'success')
+    return _calendar_redirect()
+
+
+@main_bp.route(
+    '/attendance-calendar/leaves/<int:leave_id>/edit',
+    methods=['POST'],
+)
+@admin_required
+def edit_leave_request(leave_id):
+    leave_request = db.session.get(LeaveRequest, leave_id)
+    if leave_request is None:
+        flash('The selected leave request could not be found.', 'warning')
+        return _calendar_redirect()
+
+    try:
+        user_id = int(request.form.get('user_id', ''))
+    except (TypeError, ValueError):
+        user_id = 0
+    target_user = db.session.get(User, user_id)
+    reason = request.form.get('reason', '').strip()
+    remarks = request.form.get('remarks', '').strip()
+    admin_remarks = request.form.get('admin_remarks', '').strip()
+    start_date, end_date = _calendar_date_range()
+    if (
+        target_user is None
+        or not reason
+        or len(reason) > 240
+        or start_date is None
+        or end_date is None
+        or end_date < start_date
+        or len(remarks) > 2000
+        or len(admin_remarks) > 2000
+    ):
+        flash('Enter a valid user, reason, date range, and remarks.', 'warning')
+        return _calendar_redirect()
+    if (
+        leave_request.status == 'approved'
+        and _approved_leave_overlaps(
+            target_user.id,
+            start_date,
+            end_date,
+            exclude_id=leave_request.id,
+        )
+    ):
+        flash('These dates overlap another approved leave for this account.', 'warning')
+        return _calendar_redirect()
+
+    leave_request.user_id = target_user.id
+    leave_request.start_date = start_date
+    leave_request.end_date = end_date
+    leave_request.reason = reason
+    leave_request.remarks = remarks or None
+    leave_request.admin_remarks = admin_remarks or None
+    try:
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception('Unable to update leave request.')
+        flash('Unable to update the leave request. Please try again.', 'danger')
+        return _calendar_redirect()
+
+    flash('Leave request updated.', 'success')
+    return _calendar_redirect()
+
+
+@main_bp.route(
+    '/attendance-calendar/leaves/<int:leave_id>/review',
+    methods=['POST'],
+)
+@admin_required
+def review_leave_request(leave_id):
+    leave_request = db.session.get(LeaveRequest, leave_id)
+    if leave_request is None:
+        flash('The selected leave request could not be found.', 'warning')
+        return _calendar_redirect()
+
+    decision = request.form.get('decision', '').strip().lower()
+    admin_remarks = request.form.get('admin_remarks', '').strip()
+    if decision not in {'approved', 'rejected'} or len(admin_remarks) > 2000:
+        flash('Choose approve or reject and keep remarks under 2000 characters.', 'warning')
+        return _calendar_redirect()
+    if (
+        decision == 'approved'
+        and _approved_leave_overlaps(
+            leave_request.user_id,
+            leave_request.start_date,
+            leave_request.end_date,
+            exclude_id=leave_request.id,
+        )
+    ):
+        flash('This request overlaps another approved leave for this account.', 'warning')
+        return _calendar_redirect()
+
+    leave_request.status = decision
+    leave_request.admin_remarks = admin_remarks or None
+    leave_request.reviewed_by_id = current_user.id
+    leave_request.reviewed_at = datetime.utcnow()
+    try:
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception('Unable to review leave request.')
+        flash('Unable to review the leave request. Please try again.', 'danger')
+        return _calendar_redirect()
+
+    flash(f'Leave request {decision}.', 'success')
+    return _calendar_redirect()
+
+
+@main_bp.route(
+    '/attendance-calendar/leaves/<int:leave_id>/delete',
+    methods=['POST'],
+)
+@admin_required
+def delete_leave_request(leave_id):
+    leave_request = db.session.get(LeaveRequest, leave_id)
+    if leave_request is None:
+        flash('The selected leave request could not be found.', 'warning')
+        return _calendar_redirect()
+
+    db.session.delete(leave_request)
+    try:
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception('Unable to delete leave request.')
+        flash('Unable to delete the leave request. Please try again.', 'danger')
+        return _calendar_redirect()
+
+    flash('Leave request deleted.', 'success')
+    return _calendar_redirect()
+
+
+@main_bp.route(
+    '/attendance/<int:attendance_id>/remarks',
+    methods=['POST'],
+)
+@admin_required
+def update_attendance_remarks(attendance_id):
+    record = db.session.get(AttendanceRecord, attendance_id)
+    if record is None:
+        flash('The selected attendance record could not be found.', 'warning')
+        return redirect(url_for('main.attendance_summary'))
+
+    remarks = request.form.get('remarks', '').strip()
+    if len(remarks) > 500:
+        flash('Attendance remarks must be 500 characters or fewer.', 'warning')
+        return redirect(url_for('main.attendance_summary', date=record.date.isoformat()))
+
+    attendance_note = AttendanceNote.query.filter_by(
+        attendance_record_id=record.id
+    ).first()
+    if remarks:
+        if attendance_note is None:
+            attendance_note = AttendanceNote(
+                attendance_record_id=record.id,
+                note=remarks,
+                updated_by_id=current_user.id,
+            )
+            db.session.add(attendance_note)
+        else:
+            attendance_note.note = remarks
+            attendance_note.updated_by_id = current_user.id
+            attendance_note.updated_at = datetime.utcnow()
+    elif attendance_note is not None:
+        db.session.delete(attendance_note)
+
+    try:
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception('Unable to update attendance remarks.')
+        flash('Unable to update attendance remarks. Please try again.', 'danger')
+    else:
+        flash('Attendance remarks updated.', 'success')
+
+    selected_date = _summary_date(request.form.get('date'))
+    search = request.form.get('search', '').strip()
+    status = request.form.get('status', 'all').strip().lower()
+    course_id = request.form.get('course_id', 'all').strip()
+    per_page = _summary_per_page(request.form.get('per_page'))
+    page = max(request.form.get('page', 1, type=int), 1)
+    return redirect(
+        url_for(
+            'main.attendance_summary',
+            date=selected_date.isoformat(),
+            search=search,
+            status=status,
+            course_id=course_id,
+            per_page=per_page,
+            page=page,
+        )
     )
 
 
@@ -157,17 +887,39 @@ def attendance_summary():
     page = max(request.args.get('page', 1, type=int), 1)
 
     query = _summary_query(selected_date, search, status, course_id)
-    total_records = query.count()
-    pagination = query.order_by(User.username.asc()).paginate(
+    pagination = query.order_by(
+        User.role.asc(),
+        User.username.asc(),
+    ).paginate(  # pyright: ignore[reportAttributeAccessIssue]
         page=page, per_page=per_page, error_out=False
     )
-    rows = [_summary_row(*result) for result in pagination.items]
+    rows = [
+        _summary_row(result, selected_date)
+        for result in pagination.items
+    ]
 
     stats_query = _summary_query(selected_date, search, 'all', course_id)
-    total_enrolled = stats_query.with_entities(func.count(User.id)).scalar() or 0
+    total_users = stats_query.count()
     present_count = stats_query.filter(AttendanceRecord.id.isnot(None)).count()
-    absent_count = max(total_enrolled - present_count, 0)
-    attendance_rate = round((present_count / total_enrolled) * 100, 1) if total_enrolled else 0
+    holiday_count = stats_query.filter(
+        AttendanceRecord.id.is_(None),
+        Holiday.id.isnot(None),
+    ).count()
+    leave_count = stats_query.filter(
+        AttendanceRecord.id.is_(None),
+        Holiday.id.is_(None),
+        LeaveRequest.id.isnot(None),
+    ).count()
+    absent_count = max(
+        total_users - present_count - holiday_count - leave_count,
+        0,
+    )
+    expected_users = max(total_users - holiday_count - leave_count, 0)
+    attendance_rate = (
+        round((present_count / expected_users) * 100, 1)
+        if expected_users
+        else 0
+    )
 
     return render_template(
         'attendance_summary.html',
@@ -181,9 +933,11 @@ def attendance_summary():
         per_page=per_page,
         courses=_summary_courses(),
         stats={
-            'total_enrolled': total_enrolled,
+            'total_users': total_users,
             'present': present_count,
             'absent': absent_count,
+            'holiday': holiday_count,
+            'leave': leave_count,
             'rate': attendance_rate,
         },
     )
@@ -196,18 +950,41 @@ def export_attendance_summary():
     search = request.args.get('search', '').strip()
     status = request.args.get('status', 'all').strip().lower()
     course_id = request.args.get('course_id', 'all').strip()
-    rows = [_summary_row(*result) for result in _summary_query(
-        selected_date, search, status, course_id
-    ).order_by(User.username.asc()).all()]
+    rows = [
+        _summary_row(result, selected_date)
+        for result in _summary_query(
+            selected_date, search, status, course_id
+        ).order_by(User.role.asc(), User.username.asc()).all()
+    ]
 
     output = io.StringIO()
     writer = csv.writer(output)
-    writer.writerow(['Roll / ID', 'Student Name', 'Branch', 'Date', 'Time In', 'Time Out',
-                     'Verification Method', 'Status', 'Total Hours'])
+    writer.writerow([
+        'Roll / ID',
+        'Name',
+        'Role',
+        'Branch / Department',
+        'Date',
+        'Time In',
+        'Time Out',
+        'Verification Method',
+        'Status',
+        'Total Hours',
+        'Remarks',
+    ])
     for row in rows:
         writer.writerow([
-            row['identifier'], row['name'], row['course'], row['date'], row['time_in'],
-            row['time_out'], row['verification_method'], row['status'], row['total_hours']
+            row['identifier'],
+            row['name'],
+            row['role'],
+            row['course'],
+            row['date'],
+            row['time_in'],
+            row['time_out'],
+            row['verification_method'],
+            row['status'],
+            row['total_hours'],
+            row['remarks'],
         ])
 
     response = Response(output.getvalue(), mimetype='text/csv')
@@ -234,16 +1011,59 @@ def _summary_per_page(value):
 
 def _summary_query(selected_date, search='', status='all', course_id='all'):
     role = (current_user.role or 'student').lower()
-    query = db.session.query(User, Student, Course, AttendanceRecord).outerjoin(
-        Student, Student.student_id == User.id
-    ).outerjoin(Course, Course.id == Student.course_id).outerjoin(
+    query = db.session.query(
+        User,
+        Student,
+        Course,
+        FacultyStaff,
+        Department,
         AttendanceRecord,
-        (AttendanceRecord.user_id == User.id) & (AttendanceRecord.date == selected_date)
-    ).filter(User.role == 'student')
+        Holiday,
+        LeaveRequest,
+        AttendanceNote,
+    ).select_from(User).outerjoin(
+        Student,
+        Student.student_id == User.id,
+    ).outerjoin(
+        Course,
+        Course.id == Student.course_id,
+    ).outerjoin(
+        FacultyStaff,
+        FacultyStaff.staff_id == User.id,
+    ).outerjoin(
+        Department,
+        Department.id == FacultyStaff.department_id,
+    ).outerjoin(
+        AttendanceRecord,
+        and_(
+            AttendanceRecord.user_id == User.id,
+            AttendanceRecord.date == selected_date,
+        ),
+    ).outerjoin(
+        Holiday,
+        and_(
+            Holiday.start_date <= selected_date,
+            Holiday.end_date >= selected_date,
+        ),
+    ).outerjoin(
+        LeaveRequest,
+        and_(
+            LeaveRequest.user_id == User.id,
+            LeaveRequest.status == 'approved',
+            LeaveRequest.start_date <= selected_date,
+            LeaveRequest.end_date >= selected_date,
+        ),
+    ).outerjoin(
+        AttendanceNote,
+        AttendanceNote.attendance_record_id == AttendanceRecord.id,
+    ).filter(
+        User.role.in_(('student', 'faculty', 'staff', 'admin')),
+    )
 
     if role == 'student':
         query = query.filter(User.id == current_user.id)
     elif role in {'teacher', 'faculty', 'staff'}:
+        query = query.filter(User.role == 'student')
         department_id = current_user.faculty_profile.department_id if current_user.faculty_profile else None
         if department_id:
             query = query.filter(Course.department_id == department_id)
@@ -253,6 +1073,8 @@ def _summary_query(selected_date, search='', status='all', course_id='all'):
         query = query.filter(or_(
             Student.full_name.ilike(term),
             Student.roll_no.ilike(term),
+            FacultyStaff.full_name.ilike(term),
+            FacultyStaff.employee_id.ilike(term),
             User.username.ilike(term),
         ))
 
@@ -265,7 +1087,22 @@ def _summary_query(selected_date, search='', status='all', course_id='all'):
     if status == 'present':
         query = query.filter(AttendanceRecord.id.isnot(None))
     elif status == 'absent':
-        query = query.filter(AttendanceRecord.id.is_(None))
+        query = query.filter(
+            AttendanceRecord.id.is_(None),
+            Holiday.id.is_(None),
+            LeaveRequest.id.is_(None),
+        )
+    elif status == 'holiday':
+        query = query.filter(
+            AttendanceRecord.id.is_(None),
+            Holiday.id.isnot(None),
+        )
+    elif status == 'leave':
+        query = query.filter(
+            AttendanceRecord.id.is_(None),
+            Holiday.id.is_(None),
+            LeaveRequest.id.isnot(None),
+        )
 
     return query
 
@@ -278,20 +1115,67 @@ def _summary_courses():
     return query.all()
 
 
-def _summary_row(user, student, course, record):
-    profile = student or user.faculty_profile
-    identifier = student.roll_no if student else getattr(profile, 'employee_id', user.username)
-    name = student.full_name if student else getattr(profile, 'full_name', user.username)
+def _summary_row(
+    result,
+    selected_date,
+):
+    (
+        user,
+        student,
+        course,
+        faculty,
+        department,
+        record,
+        holiday,
+        leave_request,
+        attendance_note,
+    ) = result
+    profile = student or faculty
+    identifier = (
+        student.roll_no
+        if student
+        else getattr(profile, 'employee_id', user.username)
+    )
+    name = (
+        student.full_name
+        if student
+        else getattr(profile, 'full_name', user.username)
+    )
+    if record:
+        status = 'Present'
+    elif holiday:
+        status = 'Holiday'
+    elif leave_request:
+        status = 'Leave'
+    else:
+        status = 'Absent'
+
+    remarks = attendance_note.note if attendance_note else ''
+    if record and not remarks:
+        if holiday:
+            remarks = 'Present on holiday'
+        elif leave_request:
+            remarks = 'Present during approved leave'
+    elif not record and holiday:
+        remarks = holiday.remarks or ''
+
     return {
         'identifier': identifier,
         'name': name,
-        'course': course.name if course else 'N/A',
-        'date': record.date.strftime('%d %b %Y') if record else '-',
+        'role': (user.role or '').capitalize(),
+        'course': (
+            course.name
+            if course
+            else department.name if department else 'N/A'
+        ),
+        'attendance_id': record.id if record else None,
+        'date': selected_date.strftime('%d %b %Y'),
         'time_in': record.time_in.strftime('%I:%M %p') if record and record.time_in else '-',
         'time_out': record.time_out.strftime('%I:%M %p') if record and record.time_out else '-',
         'verification_method': record.verification_method if record else 'None',
-        'status': 'Present' if record else 'Absent',
+        'status': status,
         'total_hours': f'{record.total_hours:.2f}' if record and record.total_hours is not None else '-',
+        'remarks': remarks or '-',
     }
 
 
@@ -301,6 +1185,172 @@ def video_feed():
     """Route that provides the live video stream to the frontend."""
     camera_source = load_system_settings(current_user.id)['camera_source']
     return Response(generate_frames(current_user.id, camera_source), mimetype='multipart/x-mixed-replace; boundary=frame')
+
+
+@main_bp.route('/api/liveness-challenge', methods=['POST'])
+@login_required
+def start_liveness_challenge():
+    """Issue a one-use, randomized head-turn challenge for the authenticated user."""
+    if global_frames.get(current_user.id) is None:
+        return jsonify({
+            'status': 'error',
+            'message': 'Camera is offline. Start the camera before verifying attendance.',
+        }), 503
+
+    direction = secrets.choice(('left', 'right'))
+    challenge_id = secrets.token_urlsafe(24)
+    started_at = time.time()
+    with liveness_challenges_lock:
+        for existing_id, existing in tuple(liveness_challenges.items()):
+            existing_started_at = existing.get('started_at')
+            if (
+                existing.get('user_id') == current_user.id
+                or not isinstance(existing_started_at, (int, float))
+                or started_at - existing_started_at > LIVENESS_CHALLENGE_TTL_SECONDS
+            ):
+                liveness_challenges.pop(existing_id, None)
+        liveness_challenges[challenge_id] = {
+            'user_id': current_user.id,
+            'direction': direction,
+            'started_at': started_at,
+            'next_step': 'baseline',
+        }
+    return jsonify({
+        'status': 'success',
+        'challenge_id': challenge_id,
+        'direction': direction,
+    })
+
+
+@main_bp.route('/api/liveness-step', methods=['POST'])
+@login_required
+def record_liveness_step():
+    """Sample a server-captured frame and advance the liveness challenge."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'status': 'error', 'message': 'Invalid liveness request.'}), 400
+
+    challenge_id = data.get('challenge_id')
+    step = data.get('step')
+    challenge = _get_liveness_challenge(challenge_id)
+    if challenge is None:
+        return jsonify({
+            'status': 'error',
+            'message': 'The liveness challenge expired or is no longer valid. Try again.',
+        }), 403
+    if not isinstance(step, str) or step != challenge.get('next_step'):
+        return jsonify({
+            'status': 'error',
+            'message': 'Liveness steps must be completed in order. Start again.',
+        }), 409
+
+    frame = global_frames.get(current_user.id)
+    if frame is None:
+        return jsonify({
+            'status': 'error',
+            'message': 'Camera is offline. Start the camera before verifying attendance.',
+        }), 503
+
+    try:
+        yaw = estimate_face_yaw(frame)
+    except FaceLivenessError:
+        with liveness_challenges_lock:
+            liveness_challenges.pop(challenge_id, None)
+        return jsonify({
+            'status': 'error',
+            'title': 'Liveness Check Failed',
+            'message': (
+                'InsightFace could not confirm a live face. Keep one face centered, '
+                'move back slightly if the camera crop is tight, and try again.'
+            ),
+        }), 403
+    except FaceAnalysisError:
+        current_app.logger.exception('Face liveness analysis failed.')
+        return jsonify({
+            'status': 'error',
+            'message': 'Face liveness analysis is unavailable. Please try again later.',
+        }), 503
+
+    if yaw is None:
+        return jsonify({
+            'status': 'retry',
+            'message': 'Keep exactly one face in view of the camera.',
+        })
+
+    with liveness_challenges_lock:
+        challenge = _get_liveness_challenge(challenge_id)
+        if challenge is None:
+            return jsonify({
+                'status': 'error',
+                'message': 'The liveness challenge expired or is no longer valid. Try again.',
+            }), 403
+        if challenge.get('next_step') != step:
+            return jsonify({
+                'status': 'error',
+                'message': 'Liveness steps must be completed in order. Start again.',
+            }), 409
+
+        if step == 'baseline':
+            if abs(yaw) > LIVENESS_BASELINE_LIMIT:
+                return jsonify({
+                    'status': 'retry',
+                    'message': 'Face the camera and hold still to begin.',
+                })
+            challenge['baseline_yaw'] = yaw
+            challenge['next_step'] = 'turn'
+            message = 'Starting position recorded.'
+        elif step == 'turn':
+            baseline_yaw = challenge.get('baseline_yaw')
+            direction = challenge.get('direction')
+            if (
+                not isinstance(baseline_yaw, (int, float))
+                or direction not in {'left', 'right'}
+            ):
+                liveness_challenges.pop(challenge_id, None)
+                return jsonify({
+                    'status': 'error',
+                    'message': 'The liveness challenge is invalid. Start again.',
+                }), 403
+
+            turn_delta = yaw - baseline_yaw
+            turned_correctly = (
+                turn_delta <= -LIVENESS_TURN_THRESHOLD
+                if direction == 'left'
+                else turn_delta >= LIVENESS_TURN_THRESHOLD
+            )
+            if not turned_correctly:
+                edge = 'left' if direction == 'left' else 'right'
+                return jsonify({
+                    'status': 'retry',
+                    'message': f'Move your nose farther toward the {edge} edge of the video.',
+                })
+            challenge['turn_yaw'] = yaw
+            challenge['next_step'] = 'center'
+            message = 'Head turn detected. Return to your starting position.'
+        elif step == 'center':
+            baseline_yaw = challenge.get('baseline_yaw')
+            turn_yaw = challenge.get('turn_yaw')
+            if (
+                not isinstance(baseline_yaw, (int, float))
+                or not isinstance(turn_yaw, (int, float))
+                or abs(yaw - baseline_yaw) > LIVENESS_CENTER_TOLERANCE
+                or abs(yaw - turn_yaw) < LIVENESS_RETURN_DISTANCE
+            ):
+                return jsonify({
+                    'status': 'retry',
+                    'message': 'Return to your starting position and hold still.',
+                })
+            challenge['next_step'] = 'complete'
+            message = 'Liveness check passed.'
+        else:
+            return jsonify({
+                'status': 'error',
+                'message': 'Unknown liveness step. Start again.',
+            }), 400
+
+        liveness_challenges[challenge_id] = challenge
+    return jsonify({'status': 'success', 'message': message})
+
 
 # ==============================================================================
 # API: MARK ATTENDANCE ROUTE
@@ -313,7 +1363,19 @@ def mark_attendance():
     """API endpoint to capture frame, verify face, and save attendance."""
     global global_frames
 
-    data = request.get_json()
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({
+            'status': 'error',
+            'message': 'Invalid attendance request.',
+        }), 400
+    if not _consume_liveness_challenge(data.get('liveness_challenge_id')):
+        return jsonify({
+            'status': 'error',
+            'title': 'Liveness Check Required',
+            'message': 'Complete the live camera challenge before marking attendance.',
+        }), 403
+
     settings = load_system_settings(current_user.id)
     role = (current_user.role or '').strip().lower()
     profile = current_user.student_profile if role == 'student' else current_user.faculty_profile
@@ -339,11 +1401,27 @@ def mark_attendance():
 
     # Save the current frame to disk temporarily for the extraction service
     cv2.imwrite(temp_filepath, current_frame)
-    live_encoding = extract_face_encoding(temp_filepath)
-
-    # Clean up the temporary file immediately
-    if os.path.exists(temp_filepath):
-        os.remove(temp_filepath)
+    try:
+        live_encoding = extract_face_encoding(
+            temp_filepath,
+            require_liveness=True,
+        )
+    except FaceLivenessError:
+        return jsonify({
+            'status': 'danger',
+            'title': 'Liveness Check Failed',
+            'message': 'InsightFace did not confirm a live face in the attendance capture.',
+        }), 403
+    except FaceAnalysisError:
+        current_app.logger.exception('Attendance face liveness analysis failed.')
+        return jsonify({
+            'status': 'danger',
+            'title': 'Liveness Service Unavailable',
+            'message': 'Face liveness could not be verified. Please try again later.',
+        }), 503
+    finally:
+        if os.path.exists(temp_filepath):
+            os.remove(temp_filepath)
 
     if live_encoding is None:
         return jsonify({'status': 'danger', 'title': 'Face Not Detected', 'message': 'No clear face detected. Please look directly at the camera.'})
@@ -399,6 +1477,15 @@ def mark_attendance():
                     time_in=current_time
                 )
                 db.session.add(new_record)
+                create_notification(
+                    user_id=user_account.id,
+                    category='attendance',
+                    title='Attendance check-in recorded',
+                    message=(
+                        f'Your attendance check-in was recorded at '
+                        f'{current_time.strftime("%I:%M %p")}.'
+                    ),
+                )
                 db.session.commit()
 
                 return jsonify({
@@ -452,6 +1539,16 @@ def mark_attendance():
                 existing_record.time_out = current_time
                 existing_record.total_hours = round(hours_worked, 2)
                 existing_record.status = 'Completed'
+                create_notification(
+                    user_id=user_account.id,
+                    category='attendance',
+                    title='Attendance check-out recorded',
+                    message=(
+                        f'Your attendance check-out was recorded at '
+                        f'{current_time.strftime("%I:%M %p")}. '
+                        f'Total hours: {existing_record.total_hours:.2f}.'
+                    ),
+                )
                 db.session.commit()
 
                 return jsonify({
@@ -523,7 +1620,7 @@ def profile():
 
 @main_bp.route('/change-password', methods=['GET', 'POST'])
 @login_required
-@limiter.limit("5 per minute", key_func=lambda: request.remote_addr)
+@limiter.limit("5 per minute", key_func=get_remote_address)
 def change_password():
     if request.method == 'POST':
         current_password = request.form.get('current_password')
@@ -554,6 +1651,12 @@ def change_password():
         # Update and hash the new password (Updated to password_hash)
         try:
             current_user.password_hash = generate_password_hash(new_password)
+            create_notification(
+                user_id=current_user.id,
+                category='security',
+                title='Password changed',
+                message='Your account password was changed successfully.',
+            )
             db.session.commit()
             flash(
                 'Your password has been successfully updated! Please use it for future logins.', 'success')
@@ -607,7 +1710,7 @@ def load_system_settings(user_id=None):
     return settings
 
 
-def save_system_settings(settings, user_id=None):
+def save_system_settings(settings, user_id=None, commit=True):
     for key, value in settings.items():
         if key == 'camera_source':
             continue
@@ -624,16 +1727,24 @@ def save_system_settings(settings, user_id=None):
             db.session.add(SystemSetting(key=camera_key, value=settings['camera_source']))
         else:
             camera_setting.value = settings['camera_source']
-    db.session.commit()
+    if commit:
+        db.session.commit()
 
 @main_bp.route('/settings', methods=['GET', 'POST'])
 @login_required
 def system_settings():
     role = current_user.role.lower() if current_user.role else 'student'
+    app_env = current_app.config.get('APP_ENV', 'development')
     current_settings = load_system_settings(current_user.id)
+    current_email_settings: PasswordResetEmailSettings | None = (
+        load_password_reset_settings() if role == 'admin' else None
+    )
 
     if request.method == 'POST':
         try:
+            email_settings_to_save: EmailSettingsUpdate | None = None
+            smtp_password = ''
+            clear_smtp_password = False
             current_settings['theme_preference'] = request.form.get(
                 'theme_preference', current_settings['theme_preference'])
             current_settings['email_notifications'] = request.form.get('email_notifications') == 'on'
@@ -647,6 +1758,7 @@ def system_settings():
                     'cooldown_mins', current_settings['cooldown_mins']))
 
             if role == 'admin':
+                assert current_email_settings is not None
                 current_settings.update({
                     'ai_threshold': float(request.form.get('ai_threshold', current_settings['ai_threshold'])),
                     'camera_source': request.form.get('camera_source', current_settings['camera_source']),
@@ -654,16 +1766,134 @@ def system_settings():
                     'session_timeout': int(request.form.get('session_timeout', current_settings['session_timeout'])),
                     'maintenance_mode': request.form.get('maintenance_mode') == 'on'
                 })
+                email_mode = request.form.get(
+                    'password_reset_email_mode',
+                    current_email_settings['password_reset_email_mode'],
+                ).strip().lower()
+                if email_mode not in {'console', 'smtp', 'both'}:
+                    raise ValueError(
+                        'Choose console, SMTP, or both for reset delivery.'
+                    )
+                if email_mode == 'both' and app_env != 'development':
+                    raise ValueError(
+                        'Both delivery mode is available only in development.'
+                    )
+                if email_mode in {'smtp', 'both'}:
+                    smtp_security = request.form.get(
+                        'smtp_security', 'starttls'
+                    ).strip().lower()
+                    if smtp_security not in {'starttls', 'ssl', 'none'}:
+                        raise ValueError(
+                            'Choose a supported SMTP security mode.'
+                        )
+
+                    smtp_password = request.form.get(
+                        'smtp_password', ''
+                    ).strip()
+                    clear_smtp_password = (
+                        request.form.get('clear_smtp_password') == 'on'
+                    )
+                    if smtp_password and clear_smtp_password:
+                        raise ValueError(
+                            'Enter a new password or clear the saved password, '
+                            'not both.'
+                        )
+
+                    smtp_username = request.form.get(
+                        'smtp_username', ''
+                    ).strip()
+                    password_will_be_configured = (
+                        not clear_smtp_password
+                        and (
+                            bool(smtp_password)
+                            or current_email_settings[
+                                'smtp_password_configured'
+                            ]
+                        )
+                    )
+                    smtp_host = request.form.get('smtp_host', '').strip()
+                    mail_default_sender = request.form.get(
+                        'mail_default_sender', ''
+                    ).strip()
+                    if not smtp_host:
+                        raise ValueError('SMTP host is required for SMTP delivery.')
+                    if not mail_default_sender:
+                        raise ValueError('A sender email address is required.')
+                    if bool(smtp_username) != password_will_be_configured:
+                        raise ValueError(
+                            'SMTP username and password must both be configured, '
+                            'or both left blank for an unauthenticated relay.'
+                        )
+
+                    email_settings_to_save = {
+                        'mode': email_mode,
+                        'smtp_host': smtp_host,
+                        'smtp_port': int(request.form.get('smtp_port', '587')),
+                        'smtp_use_tls': smtp_security == 'starttls',
+                        'smtp_use_ssl': smtp_security == 'ssl',
+                        'smtp_username': smtp_username,
+                        'mail_default_sender': mail_default_sender,
+                    }
+                    if not 1 <= email_settings_to_save['smtp_port'] <= 65535:
+                        raise ValueError(
+                            'SMTP port must be between 1 and 65535.'
+                        )
+                else:
+                    email_settings_to_save = {
+                        'mode': email_mode,
+                        'smtp_host': current_email_settings['smtp_host'],
+                        'smtp_port': current_email_settings['smtp_port'],
+                        'smtp_use_tls': current_email_settings['smtp_use_tls'],
+                        'smtp_use_ssl': current_email_settings['smtp_use_ssl'],
+                        'smtp_username': current_email_settings['smtp_username'],
+                        'mail_default_sender': current_email_settings[
+                            'mail_default_sender'
+                        ],
+                    }
 
             if current_settings['cooldown_mins'] < 0 or current_settings['session_timeout'] < 1:
                 raise ValueError
-            save_system_settings(current_settings, current_user.id)
-        except (TypeError, ValueError):
+            save_system_settings(
+                current_settings,
+                current_user.id,
+                commit=False,
+            )
+            if email_settings_to_save is not None:
+                save_password_reset_settings(
+                    email_settings_to_save,
+                    password=smtp_password,
+                    clear_password=clear_smtp_password,
+                )
+            db.session.commit()
+        except (TypeError, ValueError, EmailDeliveryError) as error:
             db.session.rollback()
-            flash('Please enter valid values for the selected settings.', 'danger')
-            return render_template('system_settings.html', settings=current_settings, role=role)
+            flash(str(error) or 'Please enter valid settings.', 'danger')
+            return render_template(
+                'system_settings.html',
+                settings=current_settings,
+                email_settings=current_email_settings,
+                role=role,
+                app_env=app_env,
+            )
+        except SQLAlchemyError:
+            db.session.rollback()
+            current_app.logger.exception('Failed to save system settings.')
+            flash('Unable to save settings right now. Please try again.', 'danger')
+            return render_template(
+                'system_settings.html',
+                settings=current_settings,
+                email_settings=current_email_settings,
+                role=role,
+                app_env=app_env,
+            )
 
         flash('Settings have been successfully updated.', 'success')
         return redirect(url_for('main.system_settings'))
 
-    return render_template('system_settings.html', settings=current_settings, role=role)
+    return render_template(
+        'system_settings.html',
+        settings=current_settings,
+        email_settings=current_email_settings,
+        role=role,
+        app_env=app_env,
+    )

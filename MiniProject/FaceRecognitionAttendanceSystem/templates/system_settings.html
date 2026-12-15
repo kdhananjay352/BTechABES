@@ -21,7 +21,7 @@
             <h2 class="h4 fw-bold mb-1">
                 <i class="fa-solid fa-sliders text-primary me-2"></i>System Configuration
             </h2>
-            <p class="text-muted small mb-0">Manage global AI parameters, attendance rules, and preferences.</p>
+            <p class="text-muted small mb-0">Manage global system, attendance, email, and personal preferences.</p>
         </div>
 
         <button type="submit" form="settingsForm" class="btn btn-primary fw-semibold shadow-sm settings-save-btn px-3">
@@ -46,6 +46,12 @@
                             class="nav-link active text-start py-3 px-3 fw-bold bg-primary text-white shadow-sm rounded-3 d-flex align-items-center w-100"
                             id="ai-tab" data-bs-toggle="pill" data-bs-target="#ai" type="button" role="tab">
                             <i class="fa-solid fa-brain me-3" style="width: 20px;"></i>AI & Biometrics
+                        </button>
+                        <button
+                            class="nav-link text-start py-3 px-3 fw-semibold rounded-3 d-flex align-items-center w-100 text-body"
+                            id="email-tab" data-bs-toggle="pill" data-bs-target="#email-settings" type="button"
+                            role="tab">
+                            <i class="fa-solid fa-envelope me-3" style="width: 20px;"></i>Email Settings
                         </button>
                         {% endif %}
 
@@ -92,6 +98,163 @@
                                         matching. Recommended: 0.40-0.60</div>
                                 </div>
 
+                            </div>
+                        </div>
+                        {% endif %}
+
+                        {% if role == 'admin' %}
+                        <div class="tab-pane fade settings-tab-pane" id="email-settings" role="tabpanel"
+                            tabindex="0">
+                            <h5 class="fw-bold mb-3">
+                                <i class="fa-solid fa-envelope text-primary me-2"></i>Email Delivery Settings
+                            </h5>
+                            <p class="text-muted small mb-4">
+                                Choose Console, SMTP, or a development-only combination for password-reset delivery.
+                            </p>
+
+                            <div class="row g-4">
+                                <div class="col-md-6">
+                                    <label for="password_reset_email_mode" class="form-label fw-bold small">
+                                        Password-Reset Delivery
+                                    </label>
+                                    <select class="form-select" id="password_reset_email_mode"
+                                        name="password_reset_email_mode">
+                                        <option value="console" {% if email_settings.password_reset_email_mode == 'console' %}selected{% endif %}>
+                                            Console (development)
+                                        </option>
+                                        <option value="smtp" {% if email_settings.password_reset_email_mode == 'smtp' %}selected{% endif %}>
+                                            SMTP email
+                                        </option>
+                                        {% if app_env == 'development' %}
+                                        <option value="both" {% if email_settings.password_reset_email_mode == 'both' %}selected{% endif %}>
+                                            Both (SMTP + development console preview)
+                                        </option>
+                                        {% endif %}
+                                    </select>
+                                    <div class="form-text">
+                                        SMTP configuration appears when SMTP or Both delivery is selected.
+                                    </div>
+                                </div>
+
+                                <div class="col-12">
+                                    <div id="console-delivery-help"
+                                        class="alert alert-info small mb-0"
+                                        role="status"
+                                        {% if email_settings.password_reset_email_mode != 'console' %}hidden{% endif %}>
+                                        {% if app_env == 'production' %}
+                                        Console delivery is not available in production. Select SMTP to send reset
+                                        emails safely.
+                                        {% else %}
+                                        Console mode writes reset links to the server log. Use it for development;
+                                        reset links are temporary credentials and should not be shared.
+                                        {% endif %}
+                                    </div>
+                                </div>
+
+                                {% if app_env == 'development' %}
+                                <div class="col-12">
+                                    <div id="both-delivery-help"
+                                        class="alert alert-info small mb-0"
+                                        role="status"
+                                        {% if email_settings.password_reset_email_mode != 'both' %}hidden{% endif %}>
+                                        Both mode sends through SMTP and prints a full preview to the development
+                                        console. The separate audit log redacts reset links.
+                                    </div>
+                                </div>
+                                {% endif %}
+
+                                <div class="col-12">
+                                    <fieldset id="smtp-config-fields"
+                                        class="border-0 p-0 m-0 w-100"
+                                        {% if email_settings.password_reset_email_mode not in ['smtp', 'both'] %}disabled hidden{% endif %}>
+                                        <legend class="visually-hidden">SMTP server settings</legend>
+                                        <div class="row g-4">
+                                            <div class="col-md-6">
+                                                <label for="smtp_host" class="form-label fw-bold small">SMTP Host</label>
+                                                <input type="text" class="form-control" id="smtp_host" name="smtp_host"
+                                                    value="{{ email_settings.smtp_host }}" placeholder="smtp.gmail.com">
+                                            </div>
+
+                                            <div class="col-md-6">
+                                                <label for="smtp_port" class="form-label fw-bold small">SMTP Port</label>
+                                                <input type="number" min="1" max="65535" class="form-control"
+                                                    id="smtp_port" name="smtp_port"
+                                                    value="{{ email_settings.smtp_port }}">
+                                            </div>
+
+                                            <div class="col-md-6">
+                                                <label for="smtp_security" class="form-label fw-bold small">
+                                                    SMTP Connection Security
+                                                </label>
+                                                <select class="form-select" id="smtp_security" name="smtp_security">
+                                                    <option value="starttls" {% if email_settings.smtp_use_tls %}selected{% endif %}>
+                                                        STARTTLS (usually port 587)
+                                                    </option>
+                                                    <option value="ssl" {% if email_settings.smtp_use_ssl %}selected{% endif %}>
+                                                        Implicit SSL/TLS (usually port 465)
+                                                    </option>
+                                                    <option value="none" {% if not email_settings.smtp_use_tls and not email_settings.smtp_use_ssl %}selected{% endif %}>
+                                                        None (local relay only)
+                                                    </option>
+                                                </select>
+                                            </div>
+
+                                            <div class="col-md-6">
+                                                <label for="smtp_username" class="form-label fw-bold small">
+                                                    SMTP Username
+                                                </label>
+                                                <input type="text" class="form-control" id="smtp_username"
+                                                    name="smtp_username" value="{{ email_settings.smtp_username }}"
+                                                    autocomplete="username">
+                                            </div>
+
+                                            <div class="col-md-6">
+                                                <label for="mail_default_sender" class="form-label fw-bold small">
+                                                    Sender Email
+                                                </label>
+                                                <input type="email" class="form-control" id="mail_default_sender"
+                                                    name="mail_default_sender"
+                                                    value="{{ email_settings.mail_default_sender }}"
+                                                    placeholder="attendance@example.com">
+                                            </div>
+
+                                            <div class="col-md-6">
+                                                <label for="smtp_password" class="form-label fw-bold small">
+                                                    SMTP Password / App Password
+                                                </label>
+                                                <input type="password" class="form-control" id="smtp_password"
+                                                    name="smtp_password" autocomplete="new-password">
+                                                <div class="form-text">
+                                                    {% if email_settings.smtp_password_configured %}
+                                                    A password is saved encrypted. Leave blank to keep it.
+                                                    {% else %}
+                                                    No password is saved. Required when SMTP authentication is enabled.
+                                                    {% endif %}
+                                                </div>
+                                            </div>
+
+                                            <div class="col-md-6 d-flex align-items-center">
+                                                <div class="form-check">
+                                                    <input class="form-check-input" type="checkbox"
+                                                        id="clear_smtp_password" name="clear_smtp_password">
+                                                    <label class="form-check-label small"
+                                                        for="clear_smtp_password">
+                                                        Clear the saved SMTP password
+                                                    </label>
+                                                </div>
+                                            </div>
+
+                                            <div class="col-12">
+                                                <div class="alert alert-info small mb-0" role="note">
+                                                    SMTP settings are preserved when switching to Console. For Gmail,
+                                                    use an App Password and a sender address authorized by that account.
+                                                    The SMTP password is encrypted; its key is stored separately in
+                                                    the private <code>.env</code> file.
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </fieldset>
+                                </div>
                             </div>
                         </div>
                         {% endif %}
@@ -221,6 +384,28 @@
 {% block extra_js %}
 <script>
     document.addEventListener("DOMContentLoaded", function () {
+        const deliveryModeSelect = document.getElementById('password_reset_email_mode');
+        const smtpConfigFields = document.getElementById('smtp-config-fields');
+        const consoleDeliveryHelp = document.getElementById('console-delivery-help');
+        const bothDeliveryHelp = document.getElementById('both-delivery-help');
+        const updateSmtpFieldState = () => {
+            if (deliveryModeSelect && smtpConfigFields) {
+                const smtpSelected = ['smtp', 'both'].includes(deliveryModeSelect.value);
+                smtpConfigFields.disabled = !smtpSelected;
+                smtpConfigFields.hidden = !smtpSelected;
+                if (consoleDeliveryHelp) {
+                    consoleDeliveryHelp.hidden = deliveryModeSelect.value !== 'console';
+                }
+                if (bothDeliveryHelp) {
+                    bothDeliveryHelp.hidden = deliveryModeSelect.value !== 'both';
+                }
+            }
+        };
+        if (deliveryModeSelect && smtpConfigFields) {
+            deliveryModeSelect.addEventListener('change', updateSmtpFieldState);
+            updateSmtpFieldState();
+        }
+
         // 1. Theme Initializer: Sync dropdown value with current local storage on page load
         const currentTheme = localStorage.getItem('theme') || 'light';
         const themeSelect = document.getElementById('theme_preference');

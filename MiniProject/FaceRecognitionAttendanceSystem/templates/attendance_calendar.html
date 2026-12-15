@@ -1,0 +1,321 @@
+{% extends "base.html" %}
+
+{% block title %}Holidays & Leave | Attendance System{% endblock %}
+
+{% block header_actions %}
+<a
+  href="{{ url_for('main.attendance') }}"
+  class="btn btn-outline-light fw-semibold btn-header border-0 justify-content-start px-3"
+>
+  <i class="fa-solid fa-camera me-2" aria-hidden="true"></i>Attendance
+</a>
+{% if user.role|lower in ['admin', 'faculty', 'teacher', 'staff'] %}
+<a
+  href="{{ url_for('main.attendance_summary') }}"
+  class="btn btn-outline-light fw-semibold btn-header border-0 justify-content-start px-3"
+>
+  <i class="fa-solid fa-chart-column me-2" aria-hidden="true"></i>Attendance report
+</a>
+{% endif %}
+{% endblock %}
+
+{% block content %}
+<main class="container py-4">
+  <header class="mb-4">
+    <h1 class="h3 mb-1"><i class="fa-solid fa-calendar-days text-primary me-2" aria-hidden="true"></i>Holidays &amp; Leave</h1>
+    <p class="text-muted mb-0">Review campus holidays and manage leave requests.</p>
+  </header>
+
+  <section class="card shadow-sm border-0 mb-4" aria-labelledby="leave-request-heading">
+    <div class="card-header bg-body-tertiary">
+      <h2 class="h5 mb-0" id="leave-request-heading">Request leave</h2>
+    </div>
+    <div class="card-body">
+      <form method="post" action="{{ url_for('main.submit_leave_request') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+        <div class="row g-3">
+          <div class="col-sm-6 col-lg-3">
+            <label class="form-label" for="leave-start-date">Start date</label>
+            <input class="form-control" id="leave-start-date" name="start_date" type="date" required />
+          </div>
+          <div class="col-sm-6 col-lg-3">
+            <label class="form-label" for="leave-end-date">End date</label>
+            <input class="form-control" id="leave-end-date" name="end_date" type="date" required />
+          </div>
+          <div class="col-lg-6">
+            <label class="form-label" for="leave-reason">Reason</label>
+            <input class="form-control" id="leave-reason" name="reason" maxlength="240" required />
+          </div>
+          <div class="col-12">
+            <label class="form-label" for="leave-remarks">Additional remarks <span class="text-muted">(optional)</span></label>
+            <textarea class="form-control" id="leave-remarks" name="remarks" rows="2" maxlength="2000"></textarea>
+          </div>
+          <div class="col-12">
+            <button type="submit" class="btn btn-primary">
+              <i class="fa-solid fa-paper-plane me-1" aria-hidden="true"></i>Submit request
+            </button>
+            <span class="form-text ms-2">An administrator must approve the request before it affects the attendance report.</span>
+          </div>
+        </div>
+      </form>
+    </div>
+  </section>
+
+  {% if is_admin %}
+  <section class="card shadow-sm border-0 mb-4" aria-labelledby="admin-calendar-heading">
+    <div class="card-header bg-body-tertiary">
+      <h2 class="h5 mb-0" id="admin-calendar-heading">Administrator calendar management</h2>
+    </div>
+    <div class="card-body">
+      <div class="row g-4">
+        <div class="col-lg-6">
+          <h3 class="h6">Add a campus holiday</h3>
+          <form method="post" action="{{ url_for('main.create_holiday') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+            <div class="mb-3">
+              <label class="form-label" for="holiday-name">Holiday name</label>
+              <input class="form-control" id="holiday-name" name="name" maxlength="120" required />
+            </div>
+            <div class="row g-2 mb-3">
+              <div class="col-sm-6">
+                <label class="form-label" for="holiday-start-date">Start date</label>
+                <input class="form-control" id="holiday-start-date" name="start_date" type="date" required />
+              </div>
+              <div class="col-sm-6">
+                <label class="form-label" for="holiday-end-date">End date</label>
+                <input class="form-control" id="holiday-end-date" name="end_date" type="date" required />
+              </div>
+            </div>
+            <div class="mb-3">
+              <label class="form-label" for="holiday-remarks">Remarks <span class="text-muted">(optional)</span></label>
+              <textarea class="form-control" id="holiday-remarks" name="remarks" rows="2" maxlength="2000"></textarea>
+            </div>
+            <button type="submit" class="btn btn-primary">
+              <i class="fa-solid fa-plus me-1" aria-hidden="true"></i>Add holiday
+            </button>
+          </form>
+        </div>
+
+        <div class="col-lg-6">
+          <h3 class="h6">Mark approved leave</h3>
+          <form method="post" action="{{ url_for('main.create_approved_leave') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+            <div class="mb-3">
+              <label class="form-label" for="leave-user">Account</label>
+              <select class="form-select" id="leave-user" name="user_id" required>
+                <option value="">Select an account</option>
+                {% for account in eligible_users %}
+                <option value="{{ account.id }}">{{ account.username }} ({{ account.role|capitalize }})</option>
+                {% endfor %}
+              </select>
+            </div>
+            <div class="mb-3">
+              <label class="form-label" for="admin-leave-reason">Reason</label>
+              <input class="form-control" id="admin-leave-reason" name="reason" maxlength="240" required />
+            </div>
+            <div class="row g-2 mb-3">
+              <div class="col-sm-6">
+                <label class="form-label" for="admin-leave-start-date">Start date</label>
+                <input class="form-control" id="admin-leave-start-date" name="start_date" type="date" required />
+              </div>
+              <div class="col-sm-6">
+                <label class="form-label" for="admin-leave-end-date">End date</label>
+                <input class="form-control" id="admin-leave-end-date" name="end_date" type="date" required />
+              </div>
+            </div>
+            <div class="mb-3">
+              <label class="form-label" for="admin-leave-remarks">Remarks <span class="text-muted">(optional)</span></label>
+              <textarea class="form-control" id="admin-leave-remarks" name="remarks" rows="2" maxlength="2000"></textarea>
+            </div>
+            <button type="submit" class="btn btn-outline-primary">
+              <i class="fa-solid fa-calendar-check me-1" aria-hidden="true"></i>Record approved leave
+            </button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </section>
+  {% endif %}
+
+  <section class="card shadow-sm border-0 mb-4" aria-labelledby="holidays-heading">
+    <div class="card-header bg-body-tertiary">
+      <h2 class="h5 mb-0" id="holidays-heading">Campus holidays</h2>
+    </div>
+    <div class="list-group list-group-flush">
+      {% for holiday in holidays %}
+      <article class="list-group-item p-3">
+        <div class="d-flex flex-wrap justify-content-between align-items-start gap-3">
+          <div>
+            <h3 class="h6 mb-1">{{ holiday.name }}</h3>
+            <div class="small text-muted">
+              {{ holiday.start_date.strftime('%d %b %Y') }}
+              {% if holiday.end_date != holiday.start_date %}
+              &ndash; {{ holiday.end_date.strftime('%d %b %Y') }}
+              {% endif %}
+            </div>
+            {% if holiday.remarks %}
+            <p class="small mb-0 mt-2">{{ holiday.remarks }}</p>
+            {% endif %}
+          </div>
+          {% if is_admin %}
+          <div class="d-flex gap-2">
+            <button class="btn btn-sm btn-outline-primary" type="button" data-bs-toggle="collapse" data-bs-target="#edit-holiday-{{ holiday.id }}" aria-expanded="false" aria-controls="edit-holiday-{{ holiday.id }}">
+              <i class="fa-solid fa-pen me-1" aria-hidden="true"></i>Edit
+            </button>
+            <form method="post" action="{{ url_for('main.delete_holiday', holiday_id=holiday.id) }}" onsubmit="return confirm('Delete this holiday?')">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+              <button class="btn btn-sm btn-outline-danger" type="submit">
+                <i class="fa-solid fa-trash me-1" aria-hidden="true"></i>Delete
+              </button>
+            </form>
+          </div>
+          {% endif %}
+        </div>
+        {% if is_admin %}
+        <div class="collapse mt-3" id="edit-holiday-{{ holiday.id }}">
+          <form method="post" action="{{ url_for('main.edit_holiday', holiday_id=holiday.id) }}" class="p-3 rounded border">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+            <div class="row g-2">
+              <div class="col-lg-4">
+                <label class="form-label" for="holiday-name-{{ holiday.id }}">Name</label>
+                <input class="form-control" id="holiday-name-{{ holiday.id }}" name="name" value="{{ holiday.name }}" maxlength="120" required />
+              </div>
+              <div class="col-sm-6 col-lg-2">
+                <label class="form-label" for="holiday-start-{{ holiday.id }}">Start</label>
+                <input class="form-control" id="holiday-start-{{ holiday.id }}" name="start_date" type="date" value="{{ holiday.start_date.isoformat() }}" required />
+              </div>
+              <div class="col-sm-6 col-lg-2">
+                <label class="form-label" for="holiday-end-{{ holiday.id }}">End</label>
+                <input class="form-control" id="holiday-end-{{ holiday.id }}" name="end_date" type="date" value="{{ holiday.end_date.isoformat() }}" required />
+              </div>
+              <div class="col-lg-4">
+                <label class="form-label" for="holiday-remarks-{{ holiday.id }}">Remarks</label>
+                <input class="form-control" id="holiday-remarks-{{ holiday.id }}" name="remarks" value="{{ holiday.remarks or '' }}" maxlength="2000" />
+              </div>
+              <div class="col-12 text-end">
+                <button type="submit" class="btn btn-sm btn-primary">Save changes</button>
+              </div>
+            </div>
+          </form>
+        </div>
+        {% endif %}
+      </article>
+      {% else %}
+      <p class="text-muted text-center p-4 mb-0">No holidays have been added.</p>
+      {% endfor %}
+    </div>
+  </section>
+
+  <section class="card shadow-sm border-0" aria-labelledby="leave-requests-heading">
+    <div class="card-header bg-body-tertiary">
+      <h2 class="h5 mb-0" id="leave-requests-heading">
+        {% if is_admin %}Leave requests and records{% else %}My leave requests{% endif %}
+      </h2>
+    </div>
+    <div class="list-group list-group-flush">
+      {% for leave_request, account in leave_requests %}
+      <article class="list-group-item p-3">
+        <div class="d-flex flex-wrap justify-content-between align-items-start gap-3">
+          <div>
+            <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
+              <h3 class="h6 mb-0">{{ account.username }}</h3>
+              <span class="badge {% if leave_request.status == 'approved' %}text-bg-success{% elif leave_request.status == 'rejected' %}text-bg-danger{% else %}text-bg-warning{% endif %}">
+                {{ leave_request.status|capitalize }}
+              </span>
+            </div>
+            <div class="small text-muted">
+              {{ leave_request.start_date.strftime('%d %b %Y') }}
+              {% if leave_request.end_date != leave_request.start_date %}
+              &ndash; {{ leave_request.end_date.strftime('%d %b %Y') }}
+              {% endif %}
+            </div>
+            <p class="mb-1 mt-2"><strong>Reason:</strong> {{ leave_request.reason }}</p>
+            {% if leave_request.remarks %}
+            <p class="small text-muted mb-1"><strong>Request remarks:</strong> {{ leave_request.remarks }}</p>
+            {% endif %}
+            {% if leave_request.admin_remarks %}
+            <p class="small text-muted mb-0"><strong>Administrator remarks:</strong> {{ leave_request.admin_remarks }}</p>
+            {% endif %}
+          </div>
+
+          {% if is_admin %}
+          <div class="d-flex flex-wrap gap-2">
+            <button class="btn btn-sm btn-outline-primary" type="button" data-bs-toggle="collapse" data-bs-target="#edit-leave-{{ leave_request.id }}" aria-expanded="false" aria-controls="edit-leave-{{ leave_request.id }}">
+              <i class="fa-solid fa-pen me-1" aria-hidden="true"></i>Edit
+            </button>
+            <form method="post" action="{{ url_for('main.delete_leave_request', leave_id=leave_request.id) }}" onsubmit="return confirm('Delete this leave request or record?')">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+              <button class="btn btn-sm btn-outline-danger" type="submit">
+                <i class="fa-solid fa-trash me-1" aria-hidden="true"></i>Delete
+              </button>
+            </form>
+          </div>
+          {% endif %}
+        </div>
+
+        {% if is_admin %}
+        <div class="mt-3">
+          <form method="post" action="{{ url_for('main.review_leave_request', leave_id=leave_request.id) }}" class="row g-2 align-items-end">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+            <div class="col-md-8">
+              <label class="form-label" for="admin-remarks-{{ leave_request.id }}">Review remarks</label>
+              <input class="form-control form-control-sm" id="admin-remarks-{{ leave_request.id }}" name="admin_remarks" value="{{ leave_request.admin_remarks or '' }}" maxlength="2000" />
+            </div>
+            <div class="col-md-4 d-flex gap-2">
+              <button class="btn btn-sm btn-success" name="decision" value="approved" type="submit">
+                <i class="fa-solid fa-check me-1" aria-hidden="true"></i>Approve
+              </button>
+              <button class="btn btn-sm btn-outline-danger" name="decision" value="rejected" type="submit">
+                <i class="fa-solid fa-xmark me-1" aria-hidden="true"></i>Reject
+              </button>
+            </div>
+          </form>
+
+          <div class="collapse mt-3" id="edit-leave-{{ leave_request.id }}">
+            <form method="post" action="{{ url_for('main.edit_leave_request', leave_id=leave_request.id) }}" class="p-3 rounded border">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+              <div class="row g-2">
+                <div class="col-lg-3">
+                  <label class="form-label" for="leave-user-{{ leave_request.id }}">Account</label>
+                  <select class="form-select" id="leave-user-{{ leave_request.id }}" name="user_id" required>
+                    {% for account_option in eligible_users %}
+                    <option value="{{ account_option.id }}" {% if account_option.id == leave_request.user_id %}selected{% endif %}>{{ account_option.username }} ({{ account_option.role|capitalize }})</option>
+                    {% endfor %}
+                  </select>
+                </div>
+                <div class="col-lg-3">
+                  <label class="form-label" for="leave-reason-{{ leave_request.id }}">Reason</label>
+                  <input class="form-control" id="leave-reason-{{ leave_request.id }}" name="reason" value="{{ leave_request.reason }}" maxlength="240" required />
+                </div>
+                <div class="col-sm-6 col-lg-2">
+                  <label class="form-label" for="leave-start-{{ leave_request.id }}">Start</label>
+                  <input class="form-control" id="leave-start-{{ leave_request.id }}" name="start_date" type="date" value="{{ leave_request.start_date.isoformat() }}" required />
+                </div>
+                <div class="col-sm-6 col-lg-2">
+                  <label class="form-label" for="leave-end-{{ leave_request.id }}">End</label>
+                  <input class="form-control" id="leave-end-{{ leave_request.id }}" name="end_date" type="date" value="{{ leave_request.end_date.isoformat() }}" required />
+                </div>
+                <div class="col-lg-2">
+                  <label class="form-label" for="leave-remarks-{{ leave_request.id }}">Request remarks</label>
+                  <input class="form-control" id="leave-remarks-{{ leave_request.id }}" name="remarks" value="{{ leave_request.remarks or '' }}" maxlength="2000" />
+                </div>
+                <div class="col-lg-10">
+                  <label class="form-label" for="edit-admin-remarks-{{ leave_request.id }}">Administrator remarks</label>
+                  <input class="form-control" id="edit-admin-remarks-{{ leave_request.id }}" name="admin_remarks" value="{{ leave_request.admin_remarks or '' }}" maxlength="2000" />
+                </div>
+                <div class="col-lg-2 d-flex align-items-end">
+                  <button type="submit" class="btn btn-sm btn-primary w-100">Save changes</button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+        {% endif %}
+      </article>
+      {% else %}
+      <p class="text-muted text-center p-4 mb-0">No leave requests or records yet.</p>
+      {% endfor %}
+    </div>
+  </section>
+</main>
+{% endblock %}

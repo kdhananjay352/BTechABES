@@ -12,6 +12,7 @@ from routes.auth import auth_bp
 from routes.main import main_bp
 from rate_limiter import limiter
 from datetime import datetime, timedelta
+from services.email import configure_email_audit_logging
 
 
 def create_app():
@@ -19,6 +20,7 @@ def create_app():
 
     flask_app = Flask(__name__)
     flask_app.config.from_object(Config)
+    configure_email_audit_logging(flask_app)
 
     # 10-Minute Idle Timeout Configuration
     flask_app.config['PERMANENT_SESSION_LIFETIME'] = timedelta(minutes=10)

@@ -83,7 +83,7 @@ Attendance System{% endblock %} {% block profile_action %}
     </li>
 
     <!-- Links -->
-    {% if user.role == 'faculty' or user.role == 'admin' %}
+    {% if user.role|lower in ['faculty', 'teacher', 'staff', 'admin'] %}
     <li>
       <a
         class="dropdown-item py-2 d-flex align-items-center fw-medium small"
@@ -97,6 +97,16 @@ Attendance System{% endblock %} {% block profile_action %}
       </a>
     </li>
     {% endif %}
+
+    <li>
+      <a
+        class="dropdown-item py-2 d-flex align-items-center fw-medium small"
+        href="{{ url_for('main.attendance_calendar') }}"
+      >
+        <i class="fa-solid fa-calendar-days me-2 text-primary" style="width: 18px"></i>
+        Holidays &amp; Leave
+      </a>
+    </li>
 
     <li>
       <a class="dropdown-item py-2 d-flex align-items-center text-secondary small" href="{{ url_for('main.profile') }}">
@@ -136,23 +146,15 @@ Attendance System{% endblock %} {% block profile_action %}
 {% endblock %} 
 
 {% block header_actions %}
-<!-- Dummy Menu Items for Demonstration -->
-<!-- Notice we added 'border-0' to make them look like standard text links on desktop -->
 <a
-  href="#"
+  href="{{ url_for('main.attendance') }}"
   class="btn fw-semibold btn-header border-0 justify-content-start px-3 active"
 >
   <i class="fa-solid fa-house me-2" style="width: 20px; text-align: center"></i
   >Dashboard
 </a>
 
-<a
-  href="#"
-  class="btn fw-semibold btn-header border-0 justify-content-start px-3"
->
-  <i class="fa-solid fa-bell me-2" style="width: 20px; text-align: center"></i
-  >Notifications <span class="badge bg-danger ms-2">3</span>
-</a>
+{% include "components/notification_dropdown.html" %}
 
 <a
   href="#"
@@ -304,7 +306,7 @@ Attendance System{% endblock %} {% block profile_action %}
       <!-- ========================================== -->
 
       <!-- A. FACULTY/STAFF VIEW (Department Stats) -->
-      {% if user.role in ['teacher', 'faculty', 'admin'] %}
+      {% if user.role in ['teacher', 'faculty', 'staff'] %}
       <div class=" border rounded-3 p-3 mt-2">
         <div class="d-flex justify-content-between align-items-center mb-2">
           <span class="small  fw-bold">{{ teacher_stats.department }}</span>
@@ -392,6 +394,14 @@ Attendance System{% endblock %} {% block profile_action %}
       >
         <!-- The scanning animation overlay -->
         <div class="scan-overlay"></div>
+        <div
+          id="faceGuideOverlay"
+          class="face-guide-overlay d-none"
+          aria-hidden="true"
+        >
+          <div class="face-guide-frame"></div>
+          <span class="face-guide-label">Center your face inside the oval</span>
+        </div>
 
         <!-- Live Camera Feed Image with onload and onerror triggers -->
         <img
@@ -426,6 +436,14 @@ Attendance System{% endblock %} {% block profile_action %}
         >
           <i class="fa-solid fa-camera-retro"></i>Capture & Mark Attendance
         </button>
+      </div>
+      <div
+        id="livenessStatus"
+        class="small text-muted text-center mt-2"
+        role="status"
+        aria-live="polite"
+      >
+        Center your face inside the oval, then follow the randomized head-turn prompt.
       </div>
     </div>
   </div>
@@ -467,6 +485,7 @@ Attendance System{% endblock %} {% block profile_action %}
 
     if (status === "active") {
       cameraConnected = true; // Prevents the timeout from triggering
+      document.getElementById("faceGuideOverlay")?.classList.remove("d-none");
       dot.className = "bg-success rounded-circle";
       text.className = "small fw-bold text-success";
       text.textContent = "Camera Active";
@@ -479,6 +498,7 @@ Attendance System{% endblock %} {% block profile_action %}
       }
       
     } else if (status === "error" || status === "timeout") {
+      document.getElementById("faceGuideOverlay")?.classList.add("d-none");
       // Change badge to Red
       dot.className = "bg-danger rounded-circle";
       text.className = "small fw-bold text-danger";
@@ -517,11 +537,112 @@ Attendance System{% endblock %} {% block profile_action %}
     }
   }
 
+  function delay(milliseconds) {
+    return new Promise((resolve) => setTimeout(resolve, milliseconds));
+  }
+
+  function setLivenessStatus(message, isError = false) {
+    const status = document.getElementById("livenessStatus");
+    status.textContent = message;
+    status.className = isError
+      ? "small text-danger text-center mt-2"
+      : "small text-muted text-center mt-2";
+  }
+
+  async function postAttendanceJson(url, payload, csrfToken) {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRFToken": csrfToken,
+      },
+      body: JSON.stringify(payload),
+    });
+    const data = await response.json().catch(() => null);
+    if (!response.ok || !data) {
+      throw new Error(
+        (data && data.message) || "The server rejected the request.",
+      );
+    }
+    return data;
+  }
+
+  async function completeLivenessChallenge(csrfToken) {
+    const challenge = await postAttendanceJson(
+      "/api/liveness-challenge",
+      {},
+      csrfToken,
+    );
+    if (challenge.status !== "success") {
+      throw new Error(challenge.message || "Unable to start liveness check.");
+    }
+
+    const captureStep = (step) =>
+      postAttendanceJson(
+        "/api/liveness-step",
+        { challenge_id: challenge.challenge_id, step },
+        csrfToken,
+      );
+
+    setLivenessStatus("Face the camera and hold still...");
+    let baselineAccepted = false;
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      await delay(400);
+      const result = await captureStep("baseline");
+      if (result.status === "success") {
+        baselineAccepted = true;
+        break;
+      }
+      if (result.status !== "retry") {
+        throw new Error(result.message || "Liveness check failed.");
+      }
+    }
+    if (!baselineAccepted) {
+      throw new Error("Could not record a steady starting position. Try again.");
+    }
+
+    const edge = challenge.direction === "left" ? "left" : "right";
+    setLivenessStatus(`Turn your nose toward the ${edge} edge of the video.`);
+    let turnAccepted = false;
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      await delay(400);
+      const result = await captureStep("turn");
+      if (result.status === "success") {
+        turnAccepted = true;
+        break;
+      }
+      if (result.status !== "retry") {
+        throw new Error(result.message || "Liveness check failed.");
+      }
+    }
+    if (!turnAccepted) {
+      throw new Error("Head turn was not detected. Please try again.");
+    }
+
+    setLivenessStatus("Return to your starting position and hold still...");
+    let centerAccepted = false;
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      await delay(400);
+      const result = await captureStep("center");
+      if (result.status === "success") {
+        centerAccepted = true;
+        break;
+      }
+      if (result.status !== "retry") {
+        throw new Error(result.message || "Liveness check failed.");
+      }
+    }
+    if (!centerAccepted) {
+      throw new Error("Return to your starting position was not detected. Try again.");
+    }
+
+    return challenge.challenge_id;
+  }
+
   // ==========================================
-  // 2. Handle Capture & Mark Attendance Trigger
+  // 2. Handle Liveness, Face Verification, and Attendance
   // ==========================================
-  // Notice we added 'forceCheckout = false' as a parameter
-  function captureAttendance(forceCheckout = false) {
+  async function captureAttendance(forceCheckout = false) {
     const role = document.getElementById("role").value;
     const userId = document.getElementById("userId").value.trim();
 
@@ -533,83 +654,66 @@ Attendance System{% endblock %} {% block profile_action %}
     const btn = document.getElementById("captureBtn");
     const originalText = btn.innerHTML;
     btn.disabled = true;
-    btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin me-2"></i>Processing Face AI...`;
+    btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin me-2"></i>Checking liveness...`;
 
     let csrfToken = "";
     const metaCsrf = document.querySelector('meta[name="csrf-token"]');
     if (metaCsrf) {
-        csrfToken = metaCsrf.getAttribute('content');
+      csrfToken = metaCsrf.getAttribute("content");
     }
 
-    fetch("/api/mark-attendance", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-CSRFToken": csrfToken 
-      },
-      // Pass the override flag to the Python backend
-      body: JSON.stringify({ 
-          role: role, 
+    try {
+      const livenessChallengeId = await completeLivenessChallenge(csrfToken);
+      setLivenessStatus("Liveness passed. Verifying your registered face...");
+      const data = await postAttendanceJson(
+        "/api/mark-attendance",
+        {
+          role,
           user_id: userId,
-          confirm_early_out: forceCheckout 
-      }),
-    })
-      .then(async (response) => {
-        const isJson = response.headers.get('content-type')?.includes('application/json');
-        const data = isJson ? await response.json() : null;
-        
-        if (!response.ok) {
-            const errorMsg = (data && data.message) ? data.message : "Server rejected the request.";
-            throw new Error(errorMsg);
+          confirm_early_out: forceCheckout,
+          liveness_challenge_id: livenessChallengeId,
+        },
+        csrfToken,
+      );
+
+      if (data.status === "confirm") {
+        const result = await showConfirm(data.message, data.title, {
+          confirmButtonColor: "#d33",
+          cancelButtonColor: "#6c757d",
+          confirmButtonText: "Punch Out",
+          cancelButtonText: "Stay Logged In",
+        });
+        if (result.isConfirmed) {
+          setTimeout(() => captureAttendance(true), 0);
+        } else {
+          showToast(
+            "Punch out cancelled. You are still checked in.",
+            "Action Cancelled",
+            "info",
+          );
         }
-        return data;
-      })
-      .then((data) => {
-        
-       // ========================================================
-        // INTERCEPT THE EARLY DEPARTURE WARNING
-        // ========================================================
-        if (data.status === 'confirm') {
-            showConfirm(data.message, data.title, {
-              confirmButtonColor: '#d33',
-              cancelButtonColor: '#6c757d',
-              confirmButtonText: 'Punch Out',
-              cancelButtonText: 'Stay Logged In'
-            }).then((result) => {
-                if (result.isConfirmed) {
-                    // Re-run with the override flag
-                    captureAttendance(true);
-                } else {
-                    showToast("Punch out cancelled. You are still checked in.", "Action Cancelled", "info");
-                }
-            });
-            
-            return; // Stop the script here
-        }
-        
-        // ========================================================
-        // STANDARD NOTIFICATIONS (Success / Errors)
-        // ========================================================
-        const title = data.title || (data.success ? "Success" : "Notice");
-        const msg = data.message || "Action processed.";
-        const status = data.status || (data.success ? "success" : "info");
-        
-        showToast(msg, title, status);
-        // ---> NEW LOGIC: AUTO-REFRESH UI ON SUCCESS <---
-        if (status === 'success') {
-            setTimeout(() => {
-                window.location.reload();
-            }, 1800); // 1.8 seconds gives them just enough time to read the success message
-        }
-      })
-      .catch((error) => {
-        console.error("Backend Error:", error);
-        showToast(error.message || "Failed to process face recognition.", "Action Failed", "danger");
-      })
-      .finally(() => {
-        btn.disabled = false;
-        btn.innerHTML = originalText;
-      });
+        return;
+      }
+
+      const title = data.title || (data.success ? "Success" : "Notice");
+      const message = data.message || "Action processed.";
+      const status = data.status || (data.success ? "success" : "info");
+      showToast(message, title, status);
+      if (status === "success") {
+        setTimeout(() => window.location.reload(), 1800);
+      }
+    } catch (error) {
+      console.error("Attendance verification failed:", error);
+      setLivenessStatus(error.message || "Liveness check failed.", true);
+      showToast(
+        error.message || "Failed to verify liveness and face.",
+        "Action Failed",
+        "danger",
+      );
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = originalText;
+    }
   }
   </script>
 {% endblock %}

@@ -5,18 +5,43 @@ import cv2
 face_app = None
 
 
+class FaceAnalysisError(RuntimeError):
+    """Raised when the face-analysis engine cannot process a camera frame."""
+
+
+class FaceLivenessError(FaceAnalysisError):
+    """Raised when InsightFace does not confirm that a face is live."""
+
+
 def get_face_app():
     """Initialize the face engine only when a face operation is requested."""
     global face_app
     if face_app is None:
         from insightface.app import FaceAnalysis
 
-        face_app = FaceAnalysis(name='buffalo_l', providers=['CPUExecutionProvider'])
+        face_app = FaceAnalysis(
+            name='buffalo_l',
+            addons=['liveness'],
+            liveness_mode='observe',
+            liveness_threshold=0.8,
+            providers=['CPUExecutionProvider'],
+        )
         face_app.prepare(ctx_id=0, det_size=(640, 640))
     return face_app
 
 
-def extract_face_encoding(image_path):
+def _require_live_face(face):
+    liveness = getattr(face, 'liveness', None)
+    if liveness is None:
+        raise FaceAnalysisError('InsightFace did not return a liveness result.')
+    if (
+        getattr(liveness, 'status', None) != 'ok'
+        or getattr(liveness, 'is_live', None) is not True
+    ):
+        raise FaceLivenessError('InsightFace did not confirm a live face.')
+
+
+def extract_face_encoding(image_path, require_liveness=False):
     """Reads image from path, detects face, and returns feature vector embedding."""
     if not os.path.exists(image_path):
         return None
@@ -28,12 +53,49 @@ def extract_face_encoding(image_path):
     try:
         faces = get_face_app().get(img)
     except Exception as error:
+        if require_liveness:
+            raise FaceAnalysisError('Unable to analyze face liveness.') from error
         print(f"Face engine unavailable: {error}")
         return None
     if len(faces) != 1:
         return None
 
+    if require_liveness:
+        _require_live_face(faces[0])
+
     return faces[0].embedding
+
+
+def estimate_face_yaw(image: np.ndarray) -> float | None:
+    """Estimate horizontal head turn from normalized eye and nose landmarks."""
+    try:
+        faces = get_face_app().get(image)
+    except Exception as error:
+        raise FaceAnalysisError('Unable to analyze the liveness frame.') from error
+
+    if len(faces) != 1:
+        return None
+
+    _require_live_face(faces[0])
+
+    keypoints = getattr(faces[0], 'kps', None)
+    if keypoints is None:
+        return None
+
+    try:
+        points = np.asarray(keypoints, dtype=np.float32)
+    except (TypeError, ValueError) as error:
+        raise FaceAnalysisError('The face engine returned invalid landmarks.') from error
+    if points.shape != (5, 2) or not np.isfinite(points).all():
+        return None
+
+    eye_distance = float(np.linalg.norm(points[0] - points[1]))
+    if not np.isfinite(eye_distance) or eye_distance < 1:
+        return None
+
+    eye_midpoint_x = float((points[0, 0] + points[1, 0]) / 2)
+    nose_x = float(points[2, 0])
+    return (nose_x - eye_midpoint_x) / eye_distance
 
 
 def save_encoding(filepath, embedding):

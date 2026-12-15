@@ -103,6 +103,16 @@
         {% endif %}
 
     <li>
+      <a
+        class="dropdown-item py-2 d-flex align-items-center fw-medium small"
+        href="{{ url_for('main.attendance_calendar') }}"
+      >
+        <i class="fa-solid fa-calendar-days me-2 text-primary" style="width: 18px"></i>
+        Holidays &amp; Leave
+      </a>
+    </li>
+
+    <li>
       <a class="dropdown-item py-2 d-flex align-items-center text-secondary small" href="{{ url_for('main.profile') }}">
         <i class="fa-solid fa-id-card me-2 text-primary" style="width: 18px"></i>View & Edit Profile
       </a>
@@ -151,43 +161,67 @@
 
     <!-- Top Summary Stat Cards -->
     <div class="summary-stats row g-2">
-        <div class="col-md-3 col-sm-6">
+        <div class="col-xl-2 col-md-4 col-sm-6">
             <div class="card-custom py-3 px-3 d-flex flex-row align-items-center gap-3">
                 <div class="rounded-circle bg-primary bg-opacity-10 p-3 text-primary">
                     <i class="fa-solid fa-users fa-xl"></i>
                 </div>
                 <div>
-                    <span class="text-muted small d-block">Total Enrolled</span>
-                    <h4 class="mb-0 fw-bold">{{ stats.total_enrolled }}</h4>
+                    <span class="text-muted small d-block">Total Accounts</span>
+                    <h4 class="mb-0 fw-bold">{{ stats.total_users }}</h4>
                 </div>
             </div>
         </div>
 
-        <div class="col-md-3 col-sm-6">
+        <div class="col-xl-2 col-md-4 col-sm-6">
             <div class="card-custom py-3 px-3 d-flex flex-row align-items-center gap-3">
                 <div class="rounded-circle bg-success bg-opacity-10 p-3 text-success">
                     <i class="fa-solid fa-circle-check fa-xl"></i>
                 </div>
                 <div>
-                    <span class="text-muted small d-block">Present Today</span>
+                    <span class="text-muted small d-block">Present</span>
                     <h4 class="mb-0 fw-bold text-success">{{ stats.present }}</h4>
                 </div>
             </div>
         </div>
 
-        <div class="col-md-3 col-sm-6">
+        <div class="col-xl-2 col-md-4 col-sm-6">
+            <div class="card-custom py-3 px-3 d-flex flex-row align-items-center gap-3">
+                <div class="rounded-circle bg-info bg-opacity-10 p-3 text-info">
+                    <i class="fa-solid fa-calendar-day fa-xl"></i>
+                </div>
+                <div>
+                    <span class="text-muted small d-block">Holiday</span>
+                    <h4 class="mb-0 fw-bold text-info">{{ stats.holiday }}</h4>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-xl-2 col-md-4 col-sm-6">
+            <div class="card-custom py-3 px-3 d-flex flex-row align-items-center gap-3">
+                <div class="rounded-circle bg-warning bg-opacity-10 p-3 text-warning">
+                    <i class="fa-solid fa-calendar-minus fa-xl"></i>
+                </div>
+                <div>
+                    <span class="text-muted small d-block">On Leave</span>
+                    <h4 class="mb-0 fw-bold text-warning">{{ stats.leave }}</h4>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-xl-2 col-md-4 col-sm-6">
             <div class="card-custom py-3 px-3 d-flex flex-row align-items-center gap-3">
                 <div class="rounded-circle bg-danger bg-opacity-10 p-3 text-danger">
                     <i class="fa-solid fa-circle-xmark fa-xl"></i>
                 </div>
                 <div>
-                    <span class="text-muted small d-block">Absent Today</span>
+                    <span class="text-muted small d-block">Absent</span>
                     <h4 class="mb-0 fw-bold text-danger">{{ stats.absent }}</h4>
                 </div>
             </div>
         </div>
 
-        <div class="col-md-3 col-sm-6">
+        <div class="col-xl-2 col-md-4 col-sm-6">
             <div class="card-custom py-3 px-3 d-flex flex-row align-items-center gap-3">
                 <div class="rounded-circle bg-warning bg-opacity-10 p-3 text-warning">
                     <i class="fa-solid fa-chart-line fa-xl"></i>
@@ -206,8 +240,8 @@
         <!-- Header & Actions -->
         <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-2 mb-3">
             <div>
-                <h2 class="mb-1"><i class="fa-solid fa-chart-column me-2 text-primary"></i>Class Attendance Logs</h2>
-                <p class="text-muted small mb-0">Search and filter recorded attendance history</p>
+                <h2 class="mb-1"><i class="fa-solid fa-chart-column me-2 text-primary"></i>Attendance Summary</h2>
+                <p class="text-muted small mb-0">Attendance status for the selected date across available roles</p>
             </div>
             <div class="summary-actions d-flex gap-2">
                     <a href="{{ url_for('main.attendance') }}" class="btn btn-success btn-sm fw-semibold">
@@ -224,12 +258,12 @@
         <form method="get" action="{{ url_for('main.attendance_summary') }}" class="summary-filter row g-2 mb-3 p-3 rounded border">
             <div class="col-md-3">
                 <label class="form-label text-muted extra-small fw-medium mb-1">
-                    <i class="fa-solid fa-user-tag me-1"></i>Search Student
+                    <i class="fa-solid fa-user-tag me-1"></i>Search User
                 </label>
                 <div class="input-group input-group-sm">
                     <span class="input-group-text"><i
                             class="fa-solid fa-magnifying-glass text-muted"></i></span>
-                    <input type="search" id="searchInput" name="search" value="{{ search }}" class="form-control" placeholder="Name or Roll No...">
+                    <input type="search" id="searchInput" name="search" value="{{ search }}" class="form-control" placeholder="Name or ID...">
                 </div>
             </div>
 
@@ -242,7 +276,7 @@
 
             <div class="col-md-3 col-sm-6">
                 <label class="form-label text-muted extra-small fw-medium mb-1">
-                    <i class="fa-solid fa-graduation-cap me-1"></i>Branch / Course
+                    <i class="fa-solid fa-graduation-cap me-1"></i>Branch / Department
                 </label>
                 <select class="form-select form-select-sm" name="course_id">
                     <option value="all" {% if selected_course_id == 'all' %}selected{% endif %}>All Branches</option>
@@ -259,6 +293,8 @@
                 <select class="form-select form-select-sm" name="status">
                     <option value="all" {% if status == 'all' %}selected{% endif %}>All Statuses</option>
                     <option value="present" {% if status == 'present' %}selected{% endif %}>Present</option>
+                    <option value="holiday" {% if status == 'holiday' %}selected{% endif %}>Holiday</option>
+                    <option value="leave" {% if status == 'leave' %}selected{% endif %}>Leave</option>
                     <option value="absent" {% if status == 'absent' %}selected{% endif %}>Absent</option>
                 </select>
             </div>
@@ -274,11 +310,13 @@
                 <thead class="small">
                     <tr>
                         <th scope="col"><i class="fa-solid fa-id-badge me-1"></i>Roll / ID</th>
-                        <th scope="col"><i class="fa-solid fa-user me-1"></i>Student Name</th>
-                        <th scope="col"><i class="fa-solid fa-book-bookmark me-1"></i>Branch</th>
+                        <th scope="col"><i class="fa-solid fa-user me-1"></i>Name</th>
+                        <th scope="col"><i class="fa-solid fa-user-tag me-1"></i>Role</th>
+                        <th scope="col"><i class="fa-solid fa-book-bookmark me-1"></i>Branch / Department</th>
                         <th scope="col"><i class="fa-solid fa-clock me-1"></i>Date & Time</th>
                         <th scope="col"><i class="fa-solid fa-shield-halved me-1"></i>Verification Method</th>
                         <th scope="col" class="text-center"><i class="fa-solid fa-clipboard-user me-1"></i>Status</th>
+                        <th scope="col"><i class="fa-solid fa-comment-dots me-1"></i>Remarks</th>
                     </tr>
                 </thead>
                 <tbody class="small">
@@ -286,17 +324,37 @@
                     <tr>
                         <td class="fw-semibold">{{ row.identifier }}</td>
                         <td>{{ row.name }}</td>
+                        <td>{{ row.role }}</td>
                         <td>{{ row.course }}</td>
                         <td>{{ row.date }}{% if row.time_in != '-' %}, {{ row.time_in }}{% endif %}</td>
                         <td><span class="badge text-body border"><i class="fa-solid fa-shield-halved text-primary me-1"></i>{{ row.verification_method }}</span></td>
                         <td class="text-center">
-                            <span class="badge {% if row.status == 'Present' %}bg-success-subtle text-success border-success-subtle{% else %}bg-danger-subtle text-danger border-danger-subtle{% endif %} border px-3 py-1">
-                                <i class="fa-solid {% if row.status == 'Present' %}fa-circle-check{% else %}fa-circle-xmark{% endif %} me-1"></i>{{ row.status }}
+                            <span class="badge {% if row.status == 'Present' %}bg-success-subtle text-success border-success-subtle{% elif row.status == 'Holiday' %}bg-info-subtle text-info border-info-subtle{% elif row.status == 'Leave' %}bg-warning-subtle text-warning border-warning-subtle{% else %}bg-danger-subtle text-danger border-danger-subtle{% endif %} border px-3 py-1">
+                                <i class="fa-solid {% if row.status == 'Present' %}fa-circle-check{% elif row.status == 'Holiday' %}fa-calendar-day{% elif row.status == 'Leave' %}fa-calendar-minus{% else %}fa-circle-xmark{% endif %} me-1"></i>{{ row.status }}
                             </span>
+                        </td>
+                        <td>
+                            {% if user.role|lower == 'admin' and row.attendance_id %}
+                            <form method="post" action="{{ url_for('main.update_attendance_remarks', attendance_id=row.attendance_id) }}" class="d-flex gap-1">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+                                <input type="hidden" name="date" value="{{ selected_date }}" />
+                                <input type="hidden" name="search" value="{{ search }}" />
+                                <input type="hidden" name="status" value="{{ status }}" />
+                                <input type="hidden" name="course_id" value="{{ selected_course_id }}" />
+                                <input type="hidden" name="per_page" value="{{ per_page }}" />
+                                <input type="hidden" name="page" value="{{ pagination.page }}" />
+                                <input class="form-control form-control-sm" name="remarks" value="{{ '' if row.remarks == '-' else row.remarks }}" maxlength="500" aria-label="Attendance remarks for {{ row.name }}" />
+                                <button class="btn btn-sm btn-outline-primary" type="submit" title="Save remarks" aria-label="Save attendance remarks">
+                                    <i class="fa-solid fa-floppy-disk" aria-hidden="true"></i>
+                                </button>
+                            </form>
+                            {% else %}
+                            {{ row.remarks }}
+                            {% endif %}
                         </td>
                     </tr>
                     {% else %}
-                    <tr><td colspan="6" class="text-center text-muted py-4">No attendance records match these filters.</td></tr>
+                    <tr><td colspan="8" class="text-center text-muted py-4">No users match these filters for the selected date.</td></tr>
                     {% endfor %}
                 </tbody>
             </table>

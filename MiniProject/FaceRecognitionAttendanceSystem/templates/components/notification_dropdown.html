@@ -1,0 +1,153 @@
+{% set notification_return_to = 'attendance' if request.endpoint == 'main.attendance' else 'notifications' %}
+<div class="dropdown">
+  <button
+    class="btn btn-outline-light fw-semibold btn-header border-0 justify-content-start px-3"
+    type="button"
+    id="notificationDropdown"
+    data-bs-toggle="dropdown"
+    data-bs-auto-close="outside"
+    aria-expanded="false"
+    aria-label="Notifications"
+  >
+    <i class="fa-solid fa-bell me-2" style="width: 20px; text-align: center"></i>
+    Notifications
+    {% if notification_unread_count %}
+    <span class="badge bg-danger ms-2">{{ notification_unread_count }}</span>
+    {% endif %}
+  </button>
+
+  <div
+    class="dropdown-menu dropdown-menu-end shadow-lg border-0 p-0 notification-dropdown-menu"
+    aria-labelledby="notificationDropdown"
+    data-has-more="{{ 'true' if notification_preview_has_more else 'false' }}"
+  >
+    <div class="d-flex justify-content-between align-items-center gap-2 p-3 border-bottom">
+      <div>
+        <h2 class="h6 mb-0">Recent notifications</h2>
+        <span class="small text-muted">{{ notification_unread_count }} unread</span>
+      </div>
+      <div class="d-flex flex-wrap justify-content-end gap-2">
+        {% if notification_unread_count %}
+        <form method="post" action="{{ url_for('main.mark_all_notifications_read') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+          <input type="hidden" name="return_to" value="{{ notification_return_to }}" />
+          <button type="submit" class="btn btn-sm btn-outline-primary">
+            <i class="fa-solid fa-check-double me-1" aria-hidden="true"></i>Mark all read
+          </button>
+        </form>
+        {% endif %}
+        {% if notification_preview|default([])|length > 0 or notification_preview_has_more %}
+        <form method="post" action="{{ url_for('main.clear_all_notifications') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+          <input type="hidden" name="return_to" value="{{ notification_return_to }}" />
+          <button type="submit" class="btn btn-sm btn-outline-secondary">
+            <i class="fa-solid fa-box-archive me-1" aria-hidden="true"></i>Clear all
+          </button>
+        </form>
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="notification-dropdown-list">
+      {% if notification_preview %}
+      {% for notification in notification_preview %}
+      <article
+        class="notification-dropdown-item p-3 border-bottom {% if notification.status == 'unread' %}bg-primary-subtle{% endif %}"
+        data-notification-item
+      >
+        <div class="d-flex justify-content-between align-items-start gap-2 mb-1">
+          <div class="d-flex flex-wrap align-items-center gap-1">
+            {% if notification.category == 'attendance' %}
+            <span class="badge text-bg-primary">Attendance</span>
+            {% elif notification.category == 'security' %}
+            <span class="badge text-bg-warning">Security</span>
+            {% else %}
+            <span class="badge text-bg-info">Announcement</span>
+            {% endif %}
+            {% if notification.status == 'unread' %}
+            <span class="badge text-bg-danger">Unread</span>
+            {% else %}
+            <span class="badge text-bg-secondary">Read</span>
+            {% endif %}
+          </div>
+          <time class="small text-muted text-nowrap" datetime="{{ notification.created_at.isoformat() }}">
+            {{ notification.created_at.strftime('%b %d, %I:%M %p') }}
+          </time>
+        </div>
+
+        <h3 class="small fw-semibold mb-1">{{ notification.title }}</h3>
+        <p class="notification-dropdown-message small text-muted mb-2">{{ notification.message }}</p>
+
+        <div class="d-flex justify-content-end gap-2">
+          {% if notification.status == 'unread' %}
+          <form method="post" action="{{ url_for('main.mark_notification_read', notification_id=notification.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+            <input type="hidden" name="return_to" value="{{ notification_return_to }}" />
+            <button type="submit" class="btn btn-sm btn-outline-primary">
+              <i class="fa-solid fa-check me-1" aria-hidden="true"></i>Read
+            </button>
+          </form>
+          {% endif %}
+          <form method="post" action="{{ url_for('main.clear_notification', notification_id=notification.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+            <input type="hidden" name="return_to" value="{{ notification_return_to }}" />
+            <button type="submit" class="btn btn-sm btn-outline-secondary">
+              <i class="fa-solid fa-box-archive me-1" aria-hidden="true"></i>Clear
+            </button>
+          </form>
+        </div>
+      </article>
+      {% endfor %}
+      {% else %}
+      <p class="text-muted small text-center p-4 mb-0">You're all caught up.</p>
+      {% endif %}
+    </div>
+
+    <a
+      class="notification-view-all d-block text-center p-3 small fw-semibold text-decoration-none border-top"
+      href="{{ url_for('main.notifications') }}"
+      {% if not notification_preview_has_more %}hidden{% endif %}
+    >
+      View all notifications
+    </a>
+  </div>
+</div>
+
+<style>
+  .notification-dropdown-menu {
+    width: min(26rem, calc(100vw - 1.5rem));
+  }
+
+  .notification-dropdown-list {
+    max-height: min(55vh, 25rem);
+    overflow-y: auto;
+  }
+
+  .notification-dropdown-message {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+</style>
+
+<script>
+  document.addEventListener("DOMContentLoaded", () => {
+    const dropdown = document.querySelector(".notification-dropdown-menu");
+    const list = dropdown?.querySelector(".notification-dropdown-list");
+    const viewAll = dropdown?.querySelector(".notification-view-all");
+    const toggle = document.getElementById("notificationDropdown");
+    if (!dropdown || !list || !viewAll || !toggle) return;
+
+    const updateViewAllVisibility = () => {
+      if (!dropdown.classList.contains("show")) return;
+      const hasMultiple =
+        list.querySelectorAll("[data-notification-item]").length > 1 ||
+        dropdown.dataset.hasMore === "true";
+      const contentOverflows = list.scrollHeight > list.clientHeight + 1;
+      viewAll.hidden = !(hasMultiple && contentOverflows);
+    };
+
+    toggle.addEventListener("shown.bs.dropdown", updateViewAllVisibility);
+    window.addEventListener("resize", updateViewAllVisibility);
+  });
+</script>

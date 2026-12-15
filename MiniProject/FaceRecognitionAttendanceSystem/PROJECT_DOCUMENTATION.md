@@ -8,7 +8,7 @@ The Smart Face Recognition Attendance System is a web application that records a
 The application supports two related workflows:
 
 1. **Account and biometric enrollment:** a user registers, uploads a face photograph, and receives a stored face embedding.
-2. **Attendance verification:** the authenticated user opens the attendance terminal, the server reads the selected camera stream, compares a live face embedding with the registered embedding, and records punch-in or punch-out activity.
+2. **Attendance verification:** the authenticated user opens the attendance terminal, completes a randomized head-turn-and-return liveness challenge using the server camera stream, then matches a live face embedding with the registered embedding before punch-in or punch-out.
 
 The project also provides attendance reporting, CSV export, user profile management, password management, and role-aware settings.
 
@@ -30,8 +30,9 @@ The project also provides attendance reporting, CSV export, user profile managem
 - Student and faculty/staff profile entities.
 - Department and course reference entities.
 - Face image and embedding storage.
-- Live camera stream and face verification.
+- Live camera stream, active liveness challenge, and face verification.
 - Daily punch-in and punch-out attendance.
+- Per-user notifications for attendance and security events, with read/archive states, an actionable recent-items dropdown, and admin broadcasts.
 - Search, date, course, and status filters.
 - Pagination and CSV export.
 - Responsive settings, profile, attendance, and summary pages.
@@ -39,10 +40,12 @@ The project also provides attendance reporting, CSV export, user profile managem
 ### Current Boundaries
 
 - The camera is accessed by the server process through OpenCV.
+- Attendance combines InsightFace's RGB liveness addon with an active head-movement challenge based on detector landmarks. The liveness result is required during each challenge step and again on the final attendance capture. This does not guarantee resistance to sophisticated replay, masks, or camera injection. InsightFace pretrained model weights are for non-commercial research use only. Camera frames and challenge state are process-local, so multi-worker deployment needs shared server-side storage.
 - Embeddings are stored as local `.npy` files rather than in a dedicated biometric store.
-- Email delivery for password reset is not configured; the reset link is currently printed by the server for development.
+- Password-reset delivery defaults to Console in development. Admins can choose SMTP or Both (SMTP plus a development console preview); the SMTP password is encrypted in the database with a separate key in `.env`. A rotating audit file records redacted message bodies and delivery status.
 - The project uses SQLite and does not yet include a formal migration system.
-- Automated tests are still a required next step.
+- `db.create_all()` creates the `notifications` table for existing databases on startup; notification records are scoped to each recipient.
+- Automated tests cover setup configuration, password-reset email handling, liveness, and notification read/archive, ownership, attendance/security events, and admin broadcasts; broader production route and face-recognition coverage is still needed.
 
 ## 4. System Architecture
 
@@ -96,7 +99,12 @@ flowchart TD
     Feed --> Camera[Open selected OpenCV camera]
     Camera --> Frame[Store latest frame for authenticated user]
     Frame --> Capture[User presses Capture]
-    Capture --> Profile[Load current user's linked profile]
+    Capture --> Challenge[Issue randomized left/right challenge]
+    Challenge --> Baseline[Record centered head pose]
+    Baseline --> Turn[Verify requested turn and return to center]
+    Turn --> Liveness{Challenge complete?}
+    Liveness -- No --> LivenessError[Reject attendance request]
+    Liveness -- Yes --> Profile[Load current user's linked profile]
     Profile --> HasEncoding{Registered encoding exists?}
     HasEncoding -- No --> Error1[Return profile incomplete]
     HasEncoding -- Yes --> Extract[Extract one face embedding from frame]
@@ -127,9 +135,9 @@ flowchart TD
 | `student` | Own attendance, own profile, personal preferences |
 | `faculty` | Own attendance, operational cooldown, reports according to current route scope, personal preferences |
 | `staff` | Own attendance, operational cooldown, reports according to current route scope, personal preferences |
-| `admin` | Global AI, camera defaults, shift duration, timeout, maintenance, and operational settings |
+| `admin` | Global AI, camera defaults, shift duration, timeout, maintenance, SMTP reset-email, and operational settings |
 
-Public registration accepts student/faculty/staff roles. Admin accounts should be provisioned through a controlled administrative process rather than public registration.
+Public registration accepts student/faculty/staff roles. Provision an admin account through the interactive `create_admin.py` command from a trusted machine; password recovery uses the shared `/forgot-password` flow and the configured console or SMTP delivery mode.
 
 ### Authentication Controls
 
@@ -137,8 +145,12 @@ Public registration accepts student/faculty/staff roles. Admin accounts should b
 - Passwords are hashed with Werkzeug.
 - CSRF protection is enabled for form requests.
 - Login, registration, password reset, and password change routes are rate limited.
-- The application requires an explicit `SECRET_KEY` environment variable.
+- The forgot-password form reports when an email is not registered, so account existence is observable; rate limiting helps reduce abuse.
+- Admin credentials are not created by public registration or database seeding. The local provisioning command hashes the password and rejects duplicate usernames or email addresses.
+- The application requires an explicit `SECRET_KEY`, generated by `setup_environment.py` and stored in the private `.env` file.
 - Password reset tokens are signed and time-limited.
+- SMTP passwords are Fernet-encrypted in the settings database. Keep `SMTP_ENCRYPTION_KEY` private and backed up with the database; changing or losing it makes the saved password undecryptable.
+- Email audit records are written to `logs/email_delivery.log` by default, with rotation and access restricted to the application operator. The recipient is masked and reset URLs are redacted; never persist usable reset tokens in audit logs.
 
 ## 7. Use Case Diagram
 
@@ -270,6 +282,16 @@ erDiagram
         float total_hours
     }
 
+    NOTIFICATIONS {
+        integer id PK
+        integer user_id FK
+        string category
+        string title
+        text message
+        string status
+        datetime created_at
+    }
+
     SYSTEM_SETTINGS {
         integer id PK
         string key UK
@@ -277,7 +299,7 @@ erDiagram
     }
 ```
 
-`AttendanceRecord` has a unique constraint on `(user_id, date)`. `SystemSetting` stores global keys and per-user camera keys in the form `camera_source_user_<user_id>`.
+`AttendanceRecord` has a unique constraint on `(user_id, date)`. `Notification` stores one recipient-specific row per delivery; its status is `unread`, `read`, or `cleared` (archived). `SystemSetting` stores global keys and per-user camera keys in the form `camera_source_user_<user_id>`.
 
 ### Database Table Summary
 
@@ -289,6 +311,10 @@ erDiagram
 | `departments` | Academic/organizational department reference | Parent of courses and faculty/staff |
 | `courses` | Student branch/course reference | Belongs to a department |
 | `attendance_records` | Punch-in/out event history | References user and optional operator |
+| `holidays` | Global holiday ranges and remarks | References the administrator who created the entry |
+| `leave_requests` | User leave requests, admin decisions, and directly recorded approved leave | References target user, submitter, and optional reviewer |
+| `attendance_notes` | Administrator-managed remarks on attendance records | One optional note per attendance record |
+| `notifications` | Per-user attendance/security messages and admin announcements | References the recipient in `users`; status is tracked per recipient |
 | `system_settings` | Persistent configuration values | Key-value storage |
 
 ## 9. UML Class Diagram
@@ -349,6 +375,16 @@ classDiagram
         +Float total_hours
     }
 
+    class Notification {
+        +Integer id
+        +Integer user_id
+        +String category
+        +String title
+        +Text message
+        +String status
+        +DateTime created_at
+    }
+
     class SystemSetting {
         +Integer id
         +String key
@@ -359,6 +395,7 @@ classDiagram
     User "1" --> "0..1" FacultyStaff
     User "1" --> "0..*" AttendanceRecord : attendance owner
     User "1" --> "0..*" AttendanceRecord : operator
+    User "1" --> "0..*" Notification : recipient
     Department "1" --> "0..*" Course
     Department "1" --> "0..*" FacultyStaff
     Course "1" --> "0..*" Student
@@ -384,11 +421,15 @@ Implements login, role validation, registration, availability checks, logout, fo
 
 ### `routes/main.py`
 
-Implements dashboard/attendance pages, per-user camera stream, identity-bound attendance marking, profile editing, password change, reports, CSV export, and persistent settings.
+Implements dashboard/attendance pages, per-user camera stream, active liveness challenge, identity-bound attendance marking, profile editing, password change, reports, CSV export, and persistent settings.
+
+The notification routes provide the per-user inbox, read/archive and clear-all actions, and administrator broadcasts to active accounts. Clear-all archives uncleared records for only the authenticated user. Per-notification read/archive controls use accessible buttons with both icons and text labels. Attendance check-in/out and successful password change/reset events create notifications in the same database transaction as their triggering action.
+
+The attendance calendar allows every account role to submit leave requests and view its own requests. Administrators alone manage campus holidays, create or edit leave records, and approve/reject/delete requests. Approved leave and holidays appear as report statuses without blocking attendance scans; an attendance record takes precedence and is annotated as present on a holiday/approved leave. Administrators can edit those attendance remarks.
 
 ### `services/face_detection.py`
 
-Initializes InsightFace, reads images, requires exactly one detected face, returns embeddings, saves/loads `.npy` files, and compares embeddings using cosine similarity.
+Initializes InsightFace, reads images, requires exactly one detected face, returns embeddings, estimates normalized head turn from eye/nose landmarks for the active liveness challenge, saves/loads `.npy` files, and compares embeddings using cosine similarity.
 
 ## 11. Settings Behavior
 
@@ -401,17 +442,19 @@ Initializes InsightFace, reads images, requires exactly one detected face, retur
 | Session timeout | Admin configuration | Intended session timeout setting; should remain synchronized with Flask session configuration |
 | Maintenance mode | Admin | Stored configuration flag for future operational gating |
 | Email notifications | Per user preference | Stored notification preference |
+| Password-reset delivery | Admin | Console, SMTP, or development-only Both; rotating audit records redact reset URLs |
 | Theme preference | Per user preference/browser | Applies light/dark Bootstrap theme |
 
 ## 12. Security and Privacy Considerations
 
 - Keep `SECRET_KEY` outside source control.
+- Keep `.env` and `SMTP_ENCRYPTION_KEY` private; back up the encryption key securely alongside the database.
 - Use HTTPS in production.
 - Restrict the `static/uploads` directory and avoid public access to biometric files where possible.
 - Add a biometric retention and deletion policy.
 - Use formal database migrations instead of relying on `create_all()` for schema changes.
 - Add automated authorization tests for every protected endpoint.
-- Configure a real email provider before enabling password reset in production.
+- Configure and verify SMTP from the admin settings before production use; Console and Both modes are blocked when `APP_ENV` is production.
 - Do not run Flask's development server as a production deployment.
 
 ## 13. Testing Strategy
@@ -419,9 +462,13 @@ Initializes InsightFace, reads images, requires exactly one detected face, retur
 ### Unit tests
 
 - Password hashing and password reset.
+- Admin provisioning and password hashing.
+- SMTP password encryption and settings persistence.
+- Redacted email-audit logging and development-only dual delivery.
 - Cosine similarity and threshold behavior.
 - Settings parsing and validation.
 - Exactly-one-face extraction behavior.
+- Liveness rejects missing challenges and requires the requested head turn and return-to-center sequence.
 
 ### Integration tests
 
@@ -442,12 +489,12 @@ Initializes InsightFace, reads images, requires exactly one detected face, retur
 
 ## 14. Deployment Checklist
 
-- [ ] Set a strong `SECRET_KEY` through the deployment environment.
+- [ ] Run `setup_environment.py` and protect the private `.env`, including `SECRET_KEY` and `SMTP_ENCRYPTION_KEY`.
 - [ ] Configure production database and run migrations.
 - [ ] Download/cache the required InsightFace model.
 - [ ] Verify camera permissions and device indexes.
 - [ ] Configure HTTPS and secure cookie settings.
-- [ ] Configure email delivery for password reset.
+- [ ] Configure SMTP through admin settings and verify reset-email delivery; use `APP_ENV=production` so console preview modes are blocked.
 - [ ] Restrict uploaded face and encoding files.
 - [ ] Add backups and biometric deletion procedures.
 - [ ] Run automated tests and a camera smoke test.
