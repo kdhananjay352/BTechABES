@@ -37,7 +37,7 @@ FaceRecognitionAttendanceSystem/
 ├── create_admin.py                # Interactive administrator account provisioning
 ├── env_loader.py                  # Loads private .env settings
 ├── extensions.py                  # Database, login, CSRF, and limiter instances
-├── embedding.py                   # Legacy one-off embedding inspection script
+├── print_embedding_dimension.py  # Optional CLI for checking a saved embedding's dimension
 ├── import_image_users.py          # Optional image-based test-user import
 ├── models.py                      # SQLAlchemy models
 ├── rate_limiter.py                # Rate-limit configuration
