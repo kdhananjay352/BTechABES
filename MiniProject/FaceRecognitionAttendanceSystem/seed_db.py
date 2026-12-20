@@ -1,3 +1,6 @@
+# Purpose: Standalone command to seed Department and Course records into database.db.
+# References: app.py, extensions.py, and models.py; documented in README.md.
+
 from app import app # Adjust this import if your main flask instance is named differently
 from extensions import db
 from models import Department, Course

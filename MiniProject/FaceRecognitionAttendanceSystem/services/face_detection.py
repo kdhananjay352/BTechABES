@@ -1,3 +1,6 @@
+# Purpose: Face embedding, image validation, and liveness helpers.
+# References: used by routes/auth.py, routes/main.py, and import_image_users.py.
+
 import os
 import numpy as np
 import cv2

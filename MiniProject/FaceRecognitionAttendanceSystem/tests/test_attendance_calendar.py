@@ -1,3 +1,5 @@
+# Purpose: Integration tests for attendance calendar, holiday, and leave routes in routes/main.py.
+
 import unittest
 from datetime import date, datetime
 from pathlib import Path

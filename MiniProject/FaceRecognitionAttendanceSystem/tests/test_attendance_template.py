@@ -1,3 +1,5 @@
+# Purpose: Template-rendering checks for templates/attendance.html.
+
 import unittest
 from types import SimpleNamespace
 

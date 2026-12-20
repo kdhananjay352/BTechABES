@@ -1,3 +1,5 @@
+# Purpose: Integration tests for password recovery routes in routes/auth.py and services/email.py.
+
 import unittest
 from pathlib import Path
 from unittest.mock import patch

@@ -1,3 +1,5 @@
+# Purpose: Tests setup_environment.py and .env parsing/writing in env_loader.py.
+
 import base64
 import os
 import stat

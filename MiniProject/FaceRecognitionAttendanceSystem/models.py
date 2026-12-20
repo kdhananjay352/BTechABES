@@ -1,3 +1,5 @@
+"""SQLAlchemy entities shared by routes, services, and database utility scripts."""
+
 from datetime import datetime, date
 from flask_login import UserMixin
 from werkzeug.security import generate_password_hash, check_password_hash

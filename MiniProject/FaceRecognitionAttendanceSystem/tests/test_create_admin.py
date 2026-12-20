@@ -1,3 +1,5 @@
+# Purpose: Tests admin provisioning behavior implemented in create_admin.py.
+
 import unittest
 
 from flask import Flask

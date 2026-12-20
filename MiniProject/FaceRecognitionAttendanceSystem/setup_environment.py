@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Create the project virtual environment and configure its local settings."""
 
+# Purpose: Setup CLI for .env, the virtual environment, requirements, and optional app launch.
+# References: env_loader.py, requirement.txt, README.md, and tests/test_setup_environment.py.
+
 import argparse
 import base64
 import json

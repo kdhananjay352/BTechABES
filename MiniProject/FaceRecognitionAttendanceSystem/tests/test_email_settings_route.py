@@ -1,3 +1,5 @@
+# Purpose: Tests email settings routes in routes/main.py and persistence in services/email.py.
+
 import re
 import unittest
 

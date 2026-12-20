@@ -1,3 +1,6 @@
+# UNUSED BY THE APP: Legacy one-off embedding inspection script; no project code imports it.
+# It points to an encoding under the old FaceAttendance-System-Final project path.
+
 import numpy as np
 
 # Load a saved profile embedding from your files folder

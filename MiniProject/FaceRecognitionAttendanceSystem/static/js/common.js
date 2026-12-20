@@ -4,6 +4,7 @@
  * This file contains global helper functions used across the entire application,
  * such as Toast notifications, file upload handling, date initialization, and 
  * responsive menu toggles.
+ * Loaded by templates/base.html; page templates call the shared helpers.
  * ============================================================================
  */
 

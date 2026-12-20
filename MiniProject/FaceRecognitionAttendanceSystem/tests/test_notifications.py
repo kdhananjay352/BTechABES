@@ -1,3 +1,5 @@
+# Purpose: Integration tests for notification flows in routes/auth.py and routes/main.py.
+
 import re
 import tempfile
 import unittest

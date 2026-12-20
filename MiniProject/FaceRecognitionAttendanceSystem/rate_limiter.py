@@ -1,3 +1,5 @@
+"""Shared request-rate limiter initialized by app.py and applied in route blueprints."""
+
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 

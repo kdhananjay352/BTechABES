@@ -3,6 +3,9 @@ Authentication Blueprint Routes
 Handles user registration, login, logout, and credential validation.
 """
 
+# Purpose: Build and configure the Flask app; registers the routes and shared extensions.
+# Referenced by: setup_environment.py launches this entry point; seed_db.py imports its app.
+
 import os
 from flask import Flask, redirect, url_for, flash, request, jsonify, session, render_template
 from flask_wtf.csrf import CSRFError

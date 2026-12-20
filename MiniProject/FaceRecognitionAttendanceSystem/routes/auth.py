@@ -1,3 +1,6 @@
+# Purpose: Authentication, registration, and password recovery routes.
+# Registered by app.py; uses models.py/services and renders login, register, forgot/reset, and 500 templates.
+
 import os
 import re
 from datetime import datetime, date

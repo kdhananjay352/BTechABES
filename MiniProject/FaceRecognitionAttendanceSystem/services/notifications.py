@@ -1,5 +1,7 @@
 """Helpers for creating persistent in-app notifications."""
 
+# Purpose: Create and retrieve persisted notifications for routes/auth.py and routes/main.py.
+
 from extensions import db
 from models import Notification
 

@@ -1,3 +1,6 @@
+# Purpose: SMTP/console password-reset delivery, email settings, and delivery audit logging.
+# References: used by routes/auth.py and routes/main.py; renders templates/emails/password_reset.html.
+
 import html
 import json
 import logging

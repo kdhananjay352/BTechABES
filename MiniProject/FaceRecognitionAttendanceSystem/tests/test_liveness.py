@@ -1,3 +1,5 @@
+# Purpose: Tests liveness checks across routes/main.py and services/face_detection.py.
+
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch

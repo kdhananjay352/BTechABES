@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Provision an administrator account through a local interactive prompt."""
 
+# Purpose: Standalone admin-provisioning CLI; tests/test_create_admin.py tests its provision helper.
+
 import sys
 from getpass import getpass
 

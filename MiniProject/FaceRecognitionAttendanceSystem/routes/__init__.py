@@ -1,0 +1,1 @@
+# Package marker for the auth and main route blueprints registered by app.py.

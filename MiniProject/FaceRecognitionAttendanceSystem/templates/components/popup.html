@@ -1,4 +1,4 @@
-<!-- Shared application popup component. Pages call showPopup() or showConfirm(). -->
+<!-- Shared popup helpers included by templates/base.html; page scripts call showPopup() or showConfirm(). -->
 <script>
   window.showPopup = function (message, title = "Notice", type = "info", options = {}) {
     if (window.Swal) {

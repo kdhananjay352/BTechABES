@@ -1,5 +1,7 @@
 """Import one synthetic student account for each usable face image."""
 
+# Purpose: Optional image-import CLI; uses models.py and services/face_detection.py to enroll users.
+
 import argparse
 import hashlib
 import random

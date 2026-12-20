@@ -1,3 +1,5 @@
+"""Shared Flask extension instances initialized by app.py and used by routes/services."""
+
 from typing import Any
 
 from flask_sqlalchemy import SQLAlchemy

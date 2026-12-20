@@ -1,3 +1,5 @@
+"""Read .env settings for config.py and setup_environment.py."""
+
 import json
 import os
 from pathlib import Path

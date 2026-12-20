@@ -1,3 +1,5 @@
+"""Settings consumed by app.py; reads local .env values through env_loader.py."""
+
 import os
 from pathlib import Path
 

@@ -1,3 +1,7 @@
+# Purpose: Authenticated attendance, calendar, reporting, profile, and settings routes.
+# Registered by app.py; uses models.py/services and renders attendance, calendar, summary, profile,
+# change-password, notifications, and system-settings templates.
+
 import csv
 import io
 import os

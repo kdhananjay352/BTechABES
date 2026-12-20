@@ -1,3 +1,5 @@
+# Purpose: Tests email delivery and settings behavior implemented in services/email.py.
+
 import json
 import tempfile
 import unittest
