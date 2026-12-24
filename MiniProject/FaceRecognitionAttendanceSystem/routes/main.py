@@ -4,6 +4,7 @@
 
 import csv
 import io
+import math
 import os
 import secrets
 import time
@@ -20,6 +21,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from extensions import db
 from models import (
     AttendanceNote,
+    AttendancePunch,
     User,
     Student,
     FacultyStaff,
@@ -33,6 +35,10 @@ from models import (
 )
 # Import your existing custom face detection service
 from services.face_detection import (
+    DEFAULT_AI_THRESHOLD,
+    DEFAULT_LIVENESS_THRESHOLD,
+    DEFAULT_MIN_HUMAN_DET_SCORE,
+    DEFAULT_SAME_PERSON_ANGLE_THRESHOLD,
     FaceAnalysisError,
     FaceLivenessError,
     compare_encodings,
@@ -151,17 +157,97 @@ def index():
     return redirect(url_for('auth.login'))
 
 
+def _format_duration(total_seconds):
+    """Format elapsed seconds into a concise human-readable duration string."""
+    total_minutes = int(max(0.0, total_seconds) // 60)
+    hours, minutes = divmod(total_minutes, 60)
+    if hours > 0 and minutes > 0:
+        return f'{hours} hrs {minutes} mins'
+    if hours > 0:
+        return f'{hours} hrs'
+    if minutes > 0:
+        return f'{minutes} mins'
+    return '< 1 min'
+
+
+def _ensure_legacy_punches(record):
+    """Seed AttendancePunch rows for pre-existing daily records with no punch log rows."""
+    existing = list(
+        AttendancePunch.query.filter_by(attendance_record_id=record.id)
+        .order_by(AttendancePunch.punched_at.asc(), AttendancePunch.id.asc())
+        .all()
+    )
+    if existing:
+        return existing
+
+    seeded = []
+    if record.time_in is not None:
+        first = AttendancePunch(
+            attendance_record_id=record.id,
+            user_id=record.user_id,
+            punched_at=record.time_in,
+            punch_order=1,
+            verification_method=record.verification_method or 'Face AI',
+            marked_by_operator_id=record.marked_by_operator_id,
+        )
+        db.session.add(first)
+        seeded.append(first)
+    if record.time_out is not None and (
+        record.time_in is None or record.time_out != record.time_in
+    ):
+        second = AttendancePunch(
+            attendance_record_id=record.id,
+            user_id=record.user_id,
+            punched_at=record.time_out,
+            punch_order=len(seeded) + 1,
+            verification_method=record.verification_method or 'Face AI',
+            marked_by_operator_id=record.marked_by_operator_id,
+        )
+        db.session.add(second)
+        seeded.append(second)
+    db.session.flush()
+    return seeded
+
+
+def _display_punches_for_record(record):
+    """Return read-only ordered punch entries for templates (handles legacy rows without DB writes)."""
+    if record is None:
+        return []
+    punches = list(
+        AttendancePunch.query.filter_by(attendance_record_id=record.id)
+        .order_by(AttendancePunch.punched_at.asc(), AttendancePunch.id.asc())
+        .all()
+    )
+    if punches:
+        return [
+            {'order': p.punch_order, 'punched_at': p.punched_at}
+            for p in punches
+        ]
+    fallback = []
+    if record.time_in is not None:
+        fallback.append({'order': 1, 'punched_at': record.time_in})
+    if record.time_out is not None and record.time_out != record.time_in:
+        fallback.append({'order': len(fallback) + 1, 'punched_at': record.time_out})
+    return fallback
+
+
 @main_bp.route('/attendance')
 @login_required
 def attendance():
     today_date = date.today()
     role = current_user.role.lower() if current_user.role else 'student'
 
-    # 1. EVERYONE: Get the logged-in user's own record for today
+    # 1. EVERYONE: Get the logged-in user's own record and punch log for today
     my_attendance = AttendanceRecord.query.filter_by(
         user_id=current_user.id,
         date=today_date
     ).first()
+    today_punches = _display_punches_for_record(my_attendance)
+    today_duration_str = None
+    if my_attendance and my_attendance.time_in and my_attendance.time_out:
+        today_duration_str = _format_duration(
+            (my_attendance.time_out - my_attendance.time_in).total_seconds()
+        )
 
 
 # 2. ADMIN ONLY: Fetch campus-wide metrics
@@ -231,6 +317,8 @@ def attendance():
         'attendance.html',
         user=current_user,
         my_attendance=my_attendance,
+        today_punches=today_punches,
+        today_duration_str=today_duration_str,
         admin_stats=admin_stats,
         teacher_stats=teacher_stats,
         notification_unread_count=unread_notification_count(current_user.id),
@@ -969,8 +1057,9 @@ def export_attendance_summary():
         'Role',
         'Branch / Department',
         'Date',
-        'Time In',
-        'Time Out',
+        'First Punch (Time In)',
+        'Last Punch (Time Out)',
+        'Punch Count',
         'Verification Method',
         'Status',
         'Total Hours',
@@ -985,6 +1074,7 @@ def export_attendance_summary():
             row['date'],
             row['time_in'],
             row['time_out'],
+            row['punch_count'],
             row['verification_method'],
             row['status'],
             row['total_hours'],
@@ -1163,6 +1253,10 @@ def _summary_row(
     elif not record and holiday:
         remarks = holiday.remarks or ''
 
+    punch_count = 0
+    if record:
+        punch_count = len(_display_punches_for_record(record))
+
     return {
         'identifier': identifier,
         'name': name,
@@ -1176,6 +1270,7 @@ def _summary_row(
         'date': selected_date.strftime('%d %b %Y'),
         'time_in': record.time_in.strftime('%I:%M %p') if record and record.time_in else '-',
         'time_out': record.time_out.strftime('%I:%M %p') if record and record.time_out else '-',
+        'punch_count': punch_count,
         'verification_method': record.verification_method if record else 'None',
         'status': status,
         'total_hours': f'{record.total_hours:.2f}' if record and record.total_hours is not None else '-',
@@ -1256,7 +1351,8 @@ def record_liveness_step():
         }), 503
 
     try:
-        yaw = estimate_face_yaw(frame)
+        settings = load_system_settings(current_user.id)
+        yaw = estimate_face_yaw(frame, liveness_threshold=settings.get('liveness_threshold'))
     except FaceLivenessError:
         with liveness_challenges_lock:
             liveness_challenges.pop(challenge_id, None)
@@ -1409,6 +1505,7 @@ def mark_attendance():
         live_encoding = extract_face_encoding(
             temp_filepath,
             require_liveness=True,
+            liveness_threshold=settings.get('liveness_threshold'),
         )
     except FaceLivenessError:
         return jsonify({
@@ -1470,7 +1567,7 @@ def mark_attendance():
         ).first()
 
         try:
-            # SCENARIO A: First scan of the day -> PUNCH IN
+            # SCENARIO A: First punch of the day -> PUNCH IN
             if not existing_record:
                 new_record = AttendanceRecord(
                     user_id=user_account.id,
@@ -1481,12 +1578,23 @@ def mark_attendance():
                     time_in=current_time
                 )
                 db.session.add(new_record)
+                db.session.flush()
+                db.session.add(
+                    AttendancePunch(
+                        attendance_record_id=new_record.id,
+                        user_id=user_account.id,
+                        punched_at=current_time,
+                        punch_order=1,
+                        verification_method='Face AI',
+                        marked_by_operator_id=current_user.id,
+                    )
+                )
                 create_notification(
                     user_id=user_account.id,
                     category='attendance',
                     title='Attendance check-in recorded',
                     message=(
-                        f'Your attendance check-in was recorded at '
+                        f'Your first punch of the day was recorded at '
                         f'{current_time.strftime("%I:%M %p")}.'
                     ),
                 )
@@ -1495,79 +1603,107 @@ def mark_attendance():
                 return jsonify({
                     'status': 'success',
                     'title': 'Punched In',
-                    'message': f'Good morning, {profile.full_name}! Your check-in is recorded.'
-                })
-            # SCENARIO B: Second scan of the day -> PUNCH OUT
-            elif existing_record and not existing_record.time_out:
-                # Calculate hours worked so far
-                time_diff = current_time - existing_record.time_in
-                hours_worked = time_diff.total_seconds() / 3600.0
-
-                cooldown_hours = settings['cooldown_mins'] / 60
-                if hours_worked < cooldown_hours:
-                    return jsonify({
-                        'status': 'warning',
-                        'title': 'Too Soon',
-                        'message': 'You just punched in! Please wait at least 5 minutes before punching out.'
-                    })
-
-                # FACULTY/STAFF MANDATORY CHECK: Trigger the configured shift warning.
-                shift_duration = settings['shift_duration']
-                if role != 'student' and hours_worked < shift_duration and not confirm_early_out:
-
-                    # 1. Calculate time worked
-                    worked_mins_total = int(hours_worked * 60)
-                    h = worked_mins_total // 60
-                    m = worked_mins_total % 60
-                    time_str = f"{h} hrs {m} mins" if h > 0 else f"{m} mins"
-
-                    # 2. Calculate time short using the configured shift duration.
-                    short_total = max(0, int(shift_duration * 60) - worked_mins_total)
-                    short_h = short_total // 60
-                    short_m = short_total % 60
-
-                    if short_h > 0:
-                        short_str = f"{short_h} hrs {short_m} mins"
-                    else:
-                        short_str = f"{short_m} mins"
-
-                    return jsonify({
-                        'status': 'confirm',
-                        'title': 'Confirm Punch-Out',
-                        'message': f'You have completed {time_str} today, which is {short_str} short of the standard {shift_duration:g} working hours.\n\nDo you want to punch out now?'
-                    })
-
-                # ========================================================
-                # IF WARNING IS BYPASSED / CONFIRMED, PROCEED WITH CHECKOUT
-                # ========================================================
-                existing_record.time_out = current_time
-                existing_record.total_hours = round(hours_worked, 2)
-                existing_record.status = 'Completed'
-                create_notification(
-                    user_id=user_account.id,
-                    category='attendance',
-                    title='Attendance check-out recorded',
-                    message=(
-                        f'Your attendance check-out was recorded at '
-                        f'{current_time.strftime("%I:%M %p")}. '
-                        f'Total hours: {existing_record.total_hours:.2f}.'
+                    'message': (
+                        f'Good morning, {profile.full_name}! Punch #1 recorded at '
+                        f'{current_time.strftime("%I:%M %p")}.'
                     ),
-                )
-                db.session.commit()
-
-                return jsonify({
-                    'status': 'success',
-                    'title': 'Punched Out',
-                    'message': f'Goodbye, {profile.full_name}! You logged {existing_record.total_hours} hours today.'
+                    'punch_count': 1,
+                    'first_punch': current_time.strftime('%I:%M %p'),
+                    'last_punch': None,
+                    'total_hours': 0.0,
+                    'duration': '0 mins',
                 })
 
-            # SCENARIO C: Third scan of the day -> ALREADY DONE
-            else:
+            # SCENARIO B: Subsequent punches of the day (2nd, 3rd, 4th, ...)
+            # Always calculates total duration between FIRST and LAST punch of the day.
+            existing_punches = _ensure_legacy_punches(existing_record)
+            first_punch_time = min(
+                [p.punched_at for p in existing_punches] + ([existing_record.time_in] if existing_record.time_in else [])
+            )
+            last_punch_time = max(
+                [p.punched_at for p in existing_punches]
+                + ([existing_record.time_out] if existing_record.time_out else [])
+                + ([existing_record.time_in] if existing_record.time_in else [])
+            )
+
+            cooldown_mins = settings.get('cooldown_mins', 0)
+            elapsed_since_last = (current_time - last_punch_time).total_seconds()
+            if cooldown_mins > 0 and elapsed_since_last < (cooldown_mins * 60):
+                remaining_secs = int((cooldown_mins * 60) - elapsed_since_last)
+                wait_mins = max(1, (remaining_secs + 59) // 60)
                 return jsonify({
                     'status': 'warning',
-                    'title': 'Already Marked',
-                    'message': f'Attendance for {profile.full_name} is already marked for today. you cannot punch in/out again until tomorrow.'
+                    'title': 'Too Soon',
+                    'message': (
+                        f'You just punched at {last_punch_time.strftime("%I:%M %p")}. '
+                        f'Please wait about {wait_mins} min(s) before punching again.'
+                    ),
                 })
+
+            elapsed_from_first = max(0.0, (current_time - first_punch_time).total_seconds())
+            hours_worked = elapsed_from_first / 3600.0
+            duration_str = _format_duration(elapsed_from_first)
+
+            # FACULTY/STAFF MANDATORY CHECK: Trigger the configured shift warning.
+            shift_duration = settings['shift_duration']
+            if role != 'student' and hours_worked < shift_duration and not confirm_early_out:
+                worked_mins_total = int(hours_worked * 60)
+                short_total = max(0, int(shift_duration * 60) - worked_mins_total)
+                short_str = _format_duration(short_total * 60)
+
+                return jsonify({
+                    'status': 'confirm',
+                    'title': 'Confirm Punch',
+                    'message': (
+                        f'You have logged {duration_str} since your first punch '
+                        f'({first_punch_time.strftime("%I:%M %p")}), which is {short_str} short '
+                        f'of the standard {shift_duration:g} working hours.\n\n'
+                        f'Do you want to record this punch now? (You can still punch again later today.)'
+                    ),
+                })
+
+            next_order = len(existing_punches) + 1
+            db.session.add(
+                AttendancePunch(
+                    attendance_record_id=existing_record.id,
+                    user_id=user_account.id,
+                    punched_at=current_time,
+                    punch_order=next_order,
+                    verification_method='Face AI',
+                    marked_by_operator_id=current_user.id,
+                )
+            )
+            existing_record.time_in = first_punch_time
+            existing_record.time_out = current_time
+            existing_record.total_hours = round(hours_worked, 2)
+            existing_record.status = 'Completed'
+            create_notification(
+                user_id=user_account.id,
+                category='attendance',
+                title=f'Attendance punch #{next_order} recorded',
+                message=(
+                    f'Punch #{next_order} recorded at {current_time.strftime("%I:%M %p")}. '
+                    f'First punch: {first_punch_time.strftime("%I:%M %p")}. '
+                    f'Duration: {duration_str} ({existing_record.total_hours:.2f} hrs).'
+                ),
+            )
+            db.session.commit()
+
+            return jsonify({
+                'status': 'success',
+                'title': f'Punch #{next_order} Recorded',
+                'message': (
+                    f'Punch #{next_order} recorded for {profile.full_name} at '
+                    f'{current_time.strftime("%I:%M %p")}. '
+                    f'Duration from first punch ({first_punch_time.strftime("%I:%M %p")}): '
+                    f'{duration_str} ({existing_record.total_hours:.2f} hrs).'
+                ),
+                'punch_count': next_order,
+                'first_punch': first_punch_time.strftime('%I:%M %p'),
+                'last_punch': current_time.strftime('%I:%M %p'),
+                'total_hours': existing_record.total_hours,
+                'duration': duration_str,
+            })
 
         except Exception as e:
             db.session.rollback()
@@ -1679,8 +1815,18 @@ def change_password():
 # system settings
 # ==============================================================================
 
+THRESHOLD_SETTING_KEYS = (
+    'ai_threshold',
+    'same_person_angle_threshold',
+    'liveness_threshold',
+    'min_human_det_score',
+)
+
 DEFAULT_SYSTEM_SETTINGS = {
-    'ai_threshold': 0.4,
+    'ai_threshold': DEFAULT_AI_THRESHOLD,
+    'same_person_angle_threshold': DEFAULT_SAME_PERSON_ANGLE_THRESHOLD,
+    'liveness_threshold': DEFAULT_LIVENESS_THRESHOLD,
+    'min_human_det_score': DEFAULT_MIN_HUMAN_DET_SCORE,
     'camera_source': '0',
     'shift_duration': 8.5,
     'cooldown_mins': 5,
@@ -1700,13 +1846,21 @@ def load_system_settings(user_id=None):
         if isinstance(default_value, bool):
             settings[setting.key] = setting.value == 'true'
         elif isinstance(default_value, float):
-            settings[setting.key] = float(setting.value)
+            try:
+                settings[setting.key] = float(setting.value)
+            except (TypeError, ValueError):
+                settings[setting.key] = default_value
         elif isinstance(default_value, int):
-            settings[setting.key] = int(setting.value)
+            try:
+                settings[setting.key] = int(setting.value)
+            except (TypeError, ValueError):
+                settings[setting.key] = default_value
         else:
             settings[setting.key] = setting.value
-    if not 0 <= settings['ai_threshold'] <= 1:
-        settings['ai_threshold'] = DEFAULT_SYSTEM_SETTINGS['ai_threshold']
+    for key in THRESHOLD_SETTING_KEYS:
+        val = settings[key]
+        if not math.isfinite(val) or not 0 <= val <= 1:
+            settings[key] = DEFAULT_SYSTEM_SETTINGS[key]
     if user_id is not None:
         user_camera = SystemSetting.query.filter_by(key=f'camera_source_user_{user_id}').first()
         if user_camera:
@@ -1763,8 +1917,16 @@ def system_settings():
 
             if role == 'admin':
                 assert current_email_settings is not None
+                threshold_updates = {}
+                for key in THRESHOLD_SETTING_KEYS:
+                    parsed = float(request.form.get(key, current_settings[key]))
+                    if not math.isfinite(parsed) or not 0 <= parsed <= 1:
+                        raise ValueError(
+                            f'{key.replace("_", " ").title()} must be between 0.00 and 1.00.'
+                        )
+                    threshold_updates[key] = parsed
                 current_settings.update({
-                    'ai_threshold': float(request.form.get('ai_threshold', current_settings['ai_threshold'])),
+                    **threshold_updates,
                     'camera_source': request.form.get('camera_source', current_settings['camera_source']),
                     'shift_duration': float(request.form.get('shift_duration', current_settings['shift_duration'])),
                     'session_timeout': int(request.form.get('session_timeout', current_settings['session_timeout'])),

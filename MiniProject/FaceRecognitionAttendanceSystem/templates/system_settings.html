@@ -95,10 +95,44 @@
                                         <input type="number" min="0" max="1" step="0.01" class="form-control" id="ai_threshold"
                                             name="ai_threshold" value="{{ settings.ai_threshold }}">
                                     </div>
-                                    <div class="form-text text-muted" style="font-size: 0.75rem;">Higher = stricter
-                                        matching. Recommended: 0.40-0.60</div>
+                                    <div class="form-text text-muted" style="font-size: 0.75rem;">Attendance cosine similarity. Higher = stricter. Default: 0.55 (Recommended: 0.50–0.65)</div>
                                 </div>
 
+                                <div class="col-md-6">
+                                    <label for="same_person_angle_threshold" class="form-label fw-bold small">Registration
+                                        Angle Match Threshold</label>
+                                    <div class="input-group">
+                                        <span class="input-group-text"><i class="fa-solid fa-user-check"></i></span>
+                                        <input type="number" min="0" max="1" step="0.01" class="form-control"
+                                            id="same_person_angle_threshold" name="same_person_angle_threshold"
+                                            value="{{ settings.same_person_angle_threshold }}">
+                                    </div>
+                                    <div class="form-text text-muted" style="font-size: 0.75rem;">Min similarity comparing left/right/up/down to front. Default: 0.50 (Recommended: 0.45–0.60)</div>
+                                </div>
+
+                                <div class="col-md-6">
+                                    <label for="liveness_threshold" class="form-label fw-bold small">Liveness /
+                                        Anti-Spoof Threshold</label>
+                                    <div class="input-group">
+                                        <span class="input-group-text"><i class="fa-solid fa-shield-halved"></i></span>
+                                        <input type="number" min="0" max="1" step="0.01" class="form-control"
+                                            id="liveness_threshold" name="liveness_threshold"
+                                            value="{{ settings.liveness_threshold }}">
+                                    </div>
+                                    <div class="form-text text-muted" style="font-size: 0.75rem;">Rejects printed photos &amp; screens. Default: 0.85 (Recommended: 0.80–0.92)</div>
+                                </div>
+
+                                <div class="col-md-6">
+                                    <label for="min_human_det_score" class="form-label fw-bold small">Human Face
+                                        Detection Confidence</label>
+                                    <div class="input-group">
+                                        <span class="input-group-text"><i class="fa-solid fa-face-viewfinder"></i></span>
+                                        <input type="number" min="0" max="1" step="0.01" class="form-control"
+                                            id="min_human_det_score" name="min_human_det_score"
+                                            value="{{ settings.min_human_det_score }}">
+                                    </div>
+                                    <div class="form-text text-muted" style="font-size: 0.75rem;">Minimum detector score to allow only clear human faces. Default: 0.68 (Recommended: 0.65–0.75)</div>
+                                </div>
                             </div>
                         </div>
                         {% endif %}

@@ -392,26 +392,99 @@
                             </div>
                         </div>
 
-                        <!-- STEP 4: AI PHOTO UPLOAD -->
+                        <!-- STEP 4: LIVE MULTI-ANGLE HUMAN FACE CAPTURE -->
                         <div class="step-panel d-none" id="step-4">
-                            <div class=" p-3 p-md-4 rounded-3 border mb-3">
-                                <h6 class="fw-bold text-primary mb-2">
-                                    <i class="fa-solid fa-camera me-2"></i>Step 4: AI Facial Feature Extraction Photo
-                                </h6>
+                            <div class="p-3 p-md-4 rounded-3 border mb-3">
+                                <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+                                    <h6 class="fw-bold text-primary mb-0">
+                                        <i class="fa-solid fa-camera me-2"></i>Step 4: Live Multi-Angle Human Face Capture
+                                    </h6>
+                                    <span class="badge bg-success-subtle text-success border border-success border-opacity-25 px-2 py-1 extra-small">
+                                        <i class="fa-solid fa-shield-halved me-1"></i>Live Human Face Only
+                                    </span>
+                                </div>
                                 <p class="text-muted extra-small mb-3">
-                                    Upload a clear front-facing photograph. Allowed formats:
-                                    <strong>.png, .jpg, .jpeg</strong>
-                                    <span class="text-danger">*</span>
+                                    Capture 5 live webcam angles (<strong>Front, Left, Right, Up, Down</strong>).
+                                    Static uploads, photos of screens, printed pictures, animals, and objects are rejected automatically.
                                 </p>
 
-                                <div class="input-group">
-                                    <span class="input-group-text "><i class="fa-solid fa-file-image text-muted"></i></span>
-                                    <input type="file" id="face_image" name="face_image" accept="image/png, image/jpeg, image/jpg" class="form-control" required onchange="validateImageFile(this)" />
+                                <!-- Live Camera Shell -->
+                                <div class="reg-camera-shell mb-3">
+                                    <video id="regCameraVideo" class="reg-camera-video d-none" autoplay playsinline muted></video>
+                                    <canvas id="regCameraCanvas" class="d-none"></canvas>
+
+                                    <div id="regCameraPlaceholder" class="reg-camera-placeholder">
+                                        <i class="fa-solid fa-video fa-2x text-info mb-2"></i>
+                                        <div class="fw-semibold small text-white mb-1">Camera Ready for Live Enrollment</div>
+                                        <div class="extra-small text-secondary">
+                                            Click <strong>Start Live Camera</strong> below and allow webcam access to capture your face from 5 angles.
+                                        </div>
+                                    </div>
+
+                                    <div id="regFaceOverlay" class="reg-face-overlay d-none" aria-hidden="true">
+                                        <div id="regFaceOval" class="reg-face-oval"></div>
+                                        <div id="regAngleBadge" class="reg-angle-badge">Look straight ahead</div>
+                                        <div id="regDirectionArrow" class="reg-direction-arrow d-none">
+                                            <i id="regDirectionArrowIcon" class="fa-solid fa-arrow-left"></i>
+                                        </div>
+                                    </div>
                                 </div>
 
-                                <div id="image-error-alert" class="alert alert-danger extra-small mt-3 d-none py-2 px-3">
-                                    <i class="fa-solid fa-circle-exclamation me-1"></i>
-                                    <span id="image-error-text"></span>
+                                <!-- Progress Bar -->
+                                <div class="d-flex align-items-center justify-content-between extra-small text-muted mb-1">
+                                    <span id="regProgressLabel">0 of 5 angles captured</span>
+                                    <span id="regNextInstruction" class="fw-semibold text-primary">Next: Front</span>
+                                </div>
+                                <div class="progress mb-3" style="height: 7px" role="progressbar" aria-label="Face capture progress" aria-valuemin="0" aria-valuemax="100">
+                                    <div id="regProgressBar" class="progress-bar bg-primary" style="width: 0%"></div>
+                                </div>
+
+                                <!-- 5 Angle Thumbnail Cards -->
+                                <div class="reg-angles-grid mb-3" id="regAnglesGrid">
+                                    {% for angle_key, angle_label, angle_icon in [
+                                        ('front', 'Front', 'fa-face-smile'),
+                                        ('left', 'Left', 'fa-arrow-left'),
+                                        ('right', 'Right', 'fa-arrow-right'),
+                                        ('up', 'Up', 'fa-arrow-up'),
+                                        ('down', 'Down', 'fa-arrow-down'),
+                                    ] %}
+                                    <div class="reg-angle-card" id="angle-card-{{ angle_key }}" data-angle="{{ angle_key }}">
+                                        <i class="fa-solid fa-circle-check reg-angle-check d-none" id="angle-check-{{ angle_key }}"></i>
+                                        <div class="reg-angle-thumb" id="angle-thumb-{{ angle_key }}">
+                                            <i class="fa-solid {{ angle_icon }} fa-lg"></i>
+                                        </div>
+                                        <div class="reg-angle-label">{{ angle_label }}</div>
+                                    </div>
+                                    {% endfor %}
+                                </div>
+
+                                <!-- Camera Controls -->
+                                <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+                                    <div class="d-flex flex-wrap align-items-center gap-2">
+                                        <button type="button" class="btn btn-primary btn-sm px-3 fw-semibold" id="btnStartCamera" onclick="startLiveRegistrationCamera()">
+                                            <i class="fa-solid fa-video me-1"></i> Start Live Camera
+                                        </button>
+                                        <button type="button" class="btn btn-success btn-sm px-3 fw-semibold d-none" id="btnCaptureAngle" onclick="captureCurrentAngle(true)">
+                                            <i class="fa-solid fa-camera-retro me-1"></i> Capture Angle
+                                        </button>
+                                        <button type="button" class="btn btn-outline-secondary btn-sm px-3 fw-semibold d-none" id="btnStopCamera" onclick="stopLiveRegistrationCamera()">
+                                            <i class="fa-solid fa-video-slash me-1"></i> Stop Camera
+                                        </button>
+                                        <button type="button" class="btn btn-outline-danger btn-sm px-3 fw-semibold" id="btnRetakeAngles" onclick="resetFaceCapture(true)">
+                                            <i class="fa-solid fa-rotate-left me-1"></i> Retake All
+                                        </button>
+                                    </div>
+
+                                    <div class="form-check form-switch mb-0">
+                                        <input class="form-check-input" type="checkbox" id="autoCaptureToggle" checked onchange="handleAutoCaptureToggle()" />
+                                        <label class="form-check-label extra-small text-muted fw-semibold" for="autoCaptureToggle">Auto-capture</label>
+                                    </div>
+                                </div>
+
+                                <!-- Live Validation Feedback -->
+                                <div id="face-capture-alert" class="alert alert-info extra-small mt-2 mb-0 py-2 px-3 d-none" role="status" aria-live="polite">
+                                    <i class="fa-solid fa-circle-info me-1" id="face-capture-alert-icon"></i>
+                                    <span id="face-capture-alert-text"></span>
                                 </div>
                             </div>
                         </div>
@@ -481,13 +554,62 @@
 <script src="{{ url_for('static', filename='js/crypto-js.min.js') }}"></script>
 
 <script>
-    // Inject Flask draft data safely into JS constant
+    // Inject Flask draft and face capture summary safely into JS constants
     const SERVER_DRAFT = JSON.parse(
         '{{ (draft_data | tojson | safe) if draft_data else "null" }}',
     );
+    const SERVER_FACE_CAPTURE = JSON.parse(
+        '{{ (face_capture_summary | tojson | safe) if face_capture_summary else "null" }}',
+    );
+
+    const ANGLE_META = {
+        front: {
+            label: "Front",
+            prompt: "Look straight ahead at the camera",
+            arrowClass: null,
+            arrowIcon: null,
+        },
+        left: {
+            label: "Left",
+            prompt: "Turn your head slowly to the LEFT",
+            arrowClass: "pos-left",
+            arrowIcon: "fa-arrow-left",
+        },
+        right: {
+            label: "Right",
+            prompt: "Turn your head slowly to the RIGHT",
+            arrowClass: "pos-right",
+            arrowIcon: "fa-arrow-right",
+        },
+        up: {
+            label: "Up",
+            prompt: "Tilt your chin slightly UPWARD",
+            arrowClass: "pos-up",
+            arrowIcon: "fa-arrow-up",
+        },
+        down: {
+            label: "Down",
+            prompt: "Tilt your chin slightly DOWNWARD",
+            arrowClass: "pos-down",
+            arrowIcon: "fa-arrow-down",
+        },
+    };
+    const REQUIRED_ANGLES = ["front", "left", "right", "up", "down"];
+
+    let faceCaptureState = {
+        required_angles: [...REQUIRED_ANGLES],
+        captured_angles: [],
+        remaining_angles: [...REQUIRED_ANGLES],
+        next_angle: "front",
+        completed: false,
+    };
+    let capturedThumbUrls = {};
+    let cameraStream = null;
+    let faceSessionActive = false;
+    let captureInFlight = false;
+    let autoCaptureTimer = null;
 
     let currentStep = 1;
-    const ALLOWED_EXTENSIONS = ["png", "jpg", "jpeg"];
     const DRAFT_KEY = "attendance_registration_draft_v1";
     const ENCRYPTION_SECRET = "ABES_Smart_Attendance_Secure_Draft_Key_2026";
 
@@ -580,6 +702,7 @@
         ).then((result) => {
             if (!result.isConfirmed) return;
             clearLocalDraft();
+            resetFaceCapture(false);
             document.getElementById("registrationForm").reset();
             const alertBox = document.getElementById("step-error-alert");
             alertBox.classList.add("d-none");
@@ -742,9 +865,11 @@
                 }
             }
         } else if (currentStep === 4) {
-            const fileInput = document.getElementById("face_image");
-            if (!fileInput.files || fileInput.files.length === 0) {
-                alertText.textContent = "Please upload a valid front-facing photo (*).";
+            if (!faceCaptureState.completed) {
+                const remaining = (faceCaptureState.remaining_angles || [])
+                    .map((a) => ANGLE_META[a]?.label || a)
+                    .join(", ");
+                alertText.textContent = `Please complete all 5 live human face captures before continuing. Remaining: ${remaining || "Front, Left, Right, Up, Down"}.`;
                 alertBox.classList.remove("d-none");
                 return false;
             }
@@ -814,28 +939,461 @@
         navigateStep(1);
     }
 
-    function validateImageFile(fileInput) {
-        const errorBox = document.getElementById("image-error-alert");
-        const errorText = document.getElementById("image-error-text");
-
-        if (!fileInput.files || fileInput.files.length === 0) {
-            errorBox.classList.add("d-none");
-            return false;
-        }
-
-        const file = fileInput.files[0];
-        const fileExtension = file.name.split(".").pop().toLowerCase();
-
-        if (!ALLOWED_EXTENSIONS.includes(fileExtension)) {
-            errorText.textContent = `Invalid file format (.${fileExtension}). Only .png, .jpg, and .jpeg files are accepted.`;
-            errorBox.classList.remove("d-none");
-            fileInput.value = "";
-            return false;
-        }
-
-        errorBox.classList.add("d-none");
-        return true;
+    function getCsrfToken() {
+        const meta = document.querySelector('meta[name="csrf-token"]');
+        return meta ? meta.getAttribute("content") : "";
     }
+
+    function setFaceCaptureAlert(message, type = "info") {
+        const box = document.getElementById("face-capture-alert");
+        const icon = document.getElementById("face-capture-alert-icon");
+        const text = document.getElementById("face-capture-alert-text");
+        if (!box || !icon || !text) return;
+
+        if (!message) {
+            box.classList.add("d-none");
+            return;
+        }
+
+        const iconMap = {
+            success: "fa-circle-check",
+            warning: "fa-triangle-exclamation",
+            danger: "fa-circle-xmark",
+            info: "fa-circle-info",
+        };
+        box.className = `alert alert-${type} extra-small mt-2 mb-0 py-2 px-3`;
+        icon.className = `fa-solid ${iconMap[type] || "fa-circle-info"} me-1`;
+        text.textContent = message;
+        box.classList.remove("d-none");
+    }
+
+    function setOvalState(state) {
+        const oval = document.getElementById("regFaceOval");
+        if (!oval) return;
+        oval.classList.remove("is-success", "is-error");
+        if (state === "success") oval.classList.add("is-success");
+        if (state === "error") oval.classList.add("is-error");
+    }
+
+    function applyFaceCaptureSummary(summary) {
+        if (!summary || typeof summary !== "object") return;
+        faceCaptureState = {
+            required_angles: Array.isArray(summary.required_angles) ? summary.required_angles : [...REQUIRED_ANGLES],
+            captured_angles: Array.isArray(summary.captured_angles) ? summary.captured_angles : [],
+            remaining_angles: Array.isArray(summary.remaining_angles) ? summary.remaining_angles : [...REQUIRED_ANGLES],
+            next_angle: summary.next_angle || null,
+            completed: Boolean(summary.completed),
+        };
+        renderFaceCaptureUI();
+    }
+
+    function renderFaceCaptureUI() {
+        const captured = new Set(faceCaptureState.captured_angles || []);
+        const total = (faceCaptureState.required_angles || REQUIRED_ANGLES).length;
+        const doneCount = captured.size;
+        const pct = Math.round((doneCount / total) * 100);
+
+        const bar = document.getElementById("regProgressBar");
+        const label = document.getElementById("regProgressLabel");
+        const nextInstr = document.getElementById("regNextInstruction");
+        if (bar) {
+            bar.style.width = `${pct}%`;
+            bar.className = faceCaptureState.completed
+                ? "progress-bar bg-success"
+                : "progress-bar bg-primary";
+        }
+        if (label) {
+            label.textContent = `${doneCount} of ${total} angles captured`;
+        }
+        if (nextInstr) {
+            if (faceCaptureState.completed) {
+                nextInstr.textContent = "All angles verified!";
+                nextInstr.className = "fw-semibold text-success";
+            } else {
+                const nextMeta = ANGLE_META[faceCaptureState.next_angle] || ANGLE_META.front;
+                nextInstr.textContent = `Next: ${nextMeta.label}`;
+                nextInstr.className = "fw-semibold text-primary";
+            }
+        }
+
+        REQUIRED_ANGLES.forEach((angle) => {
+            const card = document.getElementById(`angle-card-${angle}`);
+            const check = document.getElementById(`angle-check-${angle}`);
+            const thumb = document.getElementById(`angle-thumb-${angle}`);
+            if (!card || !check || !thumb) return;
+
+            card.classList.remove("is-active", "is-captured");
+            if (captured.has(angle)) {
+                card.classList.add("is-captured");
+                check.classList.remove("d-none");
+                const imgSrc = capturedThumbUrls[angle] || `/register/face-preview/${angle}`;
+                if (!thumb.querySelector("img") || thumb.querySelector("img").dataset.src !== imgSrc) {
+                    const img = document.createElement("img");
+                    img.src = imgSrc;
+                    img.dataset.src = imgSrc;
+                    img.alt = `${ANGLE_META[angle].label} face preview`;
+                    thumb.innerHTML = "";
+                    thumb.appendChild(img);
+                }
+            } else {
+                check.classList.add("d-none");
+                if (faceCaptureState.next_angle === angle && !faceCaptureState.completed) {
+                    card.classList.add("is-active");
+                }
+                if (thumb.querySelector("img")) {
+                    const iconMap = {
+                        front: "fa-face-smile",
+                        left: "fa-arrow-left",
+                        right: "fa-arrow-right",
+                        up: "fa-arrow-up",
+                        down: "fa-arrow-down",
+                    };
+                    thumb.innerHTML = `<i class="fa-solid ${iconMap[angle]} fa-lg"></i>`;
+                }
+            }
+        });
+
+        const badge = document.getElementById("regAngleBadge");
+        const arrow = document.getElementById("regDirectionArrow");
+        const arrowIcon = document.getElementById("regDirectionArrowIcon");
+        if (badge && arrow && arrowIcon) {
+            if (faceCaptureState.completed) {
+                badge.textContent = "All 5 live human angles verified";
+                arrow.classList.add("d-none");
+                setOvalState("success");
+            } else {
+                const meta = ANGLE_META[faceCaptureState.next_angle] || ANGLE_META.front;
+                badge.textContent = meta.prompt;
+                if (meta.arrowClass) {
+                    arrow.className = `reg-direction-arrow ${meta.arrowClass}`;
+                    arrowIcon.className = `fa-solid ${meta.arrowIcon}`;
+                } else {
+                    arrow.classList.add("d-none");
+                }
+            }
+        }
+
+        const captureBtn = document.getElementById("btnCaptureAngle");
+        if (captureBtn) {
+            captureBtn.disabled = !cameraStream || !faceSessionActive || faceCaptureState.completed || captureInFlight;
+        }
+    }
+
+    function clearAutoCaptureTimer() {
+        if (autoCaptureTimer) {
+            clearTimeout(autoCaptureTimer);
+            autoCaptureTimer = null;
+        }
+    }
+
+    function scheduleNextAutoCapture(delayMs = 750) {
+        clearAutoCaptureTimer();
+        const autoToggle = document.getElementById("autoCaptureToggle");
+        if (
+            currentStep !== 4 ||
+            !cameraStream ||
+            !faceSessionActive ||
+            faceCaptureState.completed ||
+            !autoToggle ||
+            !autoToggle.checked
+        ) {
+            return;
+        }
+        autoCaptureTimer = setTimeout(() => {
+            captureCurrentAngle(false);
+        }, delayMs);
+    }
+
+    function handleAutoCaptureToggle() {
+        const autoToggle = document.getElementById("autoCaptureToggle");
+        if (autoToggle && autoToggle.checked) {
+            scheduleNextAutoCapture(400);
+        } else {
+            clearAutoCaptureTimer();
+        }
+    }
+
+    async function ensureFaceSession() {
+        const response = await fetch("{{ url_for('auth.start_registration_face_session') }}", {
+            method: "POST",
+            headers: {
+                "X-CSRFToken": getCsrfToken(),
+                "X-Requested-With": "XMLHttpRequest",
+            },
+        });
+        const data = await response.json().catch(() => null);
+        if (!response.ok || !data || data.status !== "success") {
+            throw new Error((data && data.message) || "Unable to start live face capture session.");
+        }
+        faceSessionActive = true;
+        revokeThumbUrls();
+        applyFaceCaptureSummary(data);
+        return data;
+    }
+
+    function revokeThumbUrls() {
+        Object.values(capturedThumbUrls).forEach((url) => {
+            if (url && url.startsWith("blob:")) {
+                URL.revokeObjectURL(url);
+            }
+        });
+        capturedThumbUrls = {};
+    }
+
+    async function startLiveRegistrationCamera() {
+        const startBtn = document.getElementById("btnStartCamera");
+        const captureBtn = document.getElementById("btnCaptureAngle");
+        const stopBtn = document.getElementById("btnStopCamera");
+        const video = document.getElementById("regCameraVideo");
+        const placeholder = document.getElementById("regCameraPlaceholder");
+        const overlay = document.getElementById("regFaceOverlay");
+
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            setFaceCaptureAlert(
+                "Live webcam access is not supported in this browser. Please use a modern browser with camera access.",
+                "danger",
+            );
+            return;
+        }
+
+        if (startBtn) {
+            startBtn.disabled = true;
+            startBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin me-1"></i> Starting...';
+        }
+
+        try {
+            if (!faceCaptureState.completed && !faceSessionActive) {
+                await ensureFaceSession();
+            } else if (faceCaptureState.completed) {
+                await ensureFaceSession();
+            }
+
+            cameraStream = await navigator.mediaDevices.getUserMedia({
+                video: {
+                    facingMode: "user",
+                    width: { ideal: 640 },
+                    height: { ideal: 480 },
+                },
+                audio: false,
+            });
+
+            video.srcObject = cameraStream;
+            await video.play();
+
+            video.classList.remove("d-none");
+            placeholder.classList.add("d-none");
+            overlay.classList.remove("d-none");
+            startBtn.classList.add("d-none");
+            captureBtn.classList.remove("d-none");
+            stopBtn.classList.remove("d-none");
+            setOvalState(null);
+            renderFaceCaptureUI();
+            setFaceCaptureAlert(
+                "Camera active. Look straight ahead inside the oval for the Front angle.",
+                "info",
+            );
+            scheduleNextAutoCapture(900);
+        } catch (err) {
+            console.error("Camera start error:", err);
+            stopLiveRegistrationCamera();
+            setFaceCaptureAlert(
+                err.name === "NotAllowedError"
+                    ? "Camera permission denied. Allow webcam access to complete live human face registration."
+                    : err.message || "Unable to access your webcam. Check camera connections and try again.",
+                "danger",
+            );
+        } finally {
+            if (startBtn) {
+                startBtn.disabled = false;
+                startBtn.innerHTML = '<i class="fa-solid fa-video me-1"></i> Start Live Camera';
+            }
+        }
+    }
+
+    function stopLiveRegistrationCamera() {
+        clearAutoCaptureTimer();
+        if (cameraStream) {
+            cameraStream.getTracks().forEach((track) => track.stop());
+            cameraStream = null;
+        }
+        const video = document.getElementById("regCameraVideo");
+        const placeholder = document.getElementById("regCameraPlaceholder");
+        const overlay = document.getElementById("regFaceOverlay");
+        const startBtn = document.getElementById("btnStartCamera");
+        const captureBtn = document.getElementById("btnCaptureAngle");
+        const stopBtn = document.getElementById("btnStopCamera");
+
+        if (video) {
+            video.srcObject = null;
+            video.classList.add("d-none");
+        }
+        if (placeholder) placeholder.classList.remove("d-none");
+        if (overlay) overlay.classList.add("d-none");
+        if (startBtn) startBtn.classList.remove("d-none");
+        if (captureBtn) captureBtn.classList.add("d-none");
+        if (stopBtn) stopBtn.classList.add("d-none");
+        renderFaceCaptureUI();
+    }
+
+    function captureVideoBlobMirrored() {
+        return new Promise((resolve, reject) => {
+            const video = document.getElementById("regCameraVideo");
+            const canvas = document.getElementById("regCameraCanvas");
+            if (!video || !canvas || !video.videoWidth || !video.videoHeight) {
+                reject(new Error("Camera stream is not ready yet."));
+                return;
+            }
+            const targetW = Math.min(video.videoWidth, 640);
+            const targetH = Math.round((video.videoHeight / video.videoWidth) * targetW);
+            canvas.width = targetW;
+            canvas.height = targetH;
+            const ctx = canvas.getContext("2d");
+            // Mirror horizontally to match the preview and attendance camera convention
+            ctx.save();
+            ctx.translate(targetW, 0);
+            ctx.scale(-1, 1);
+            ctx.drawImage(video, 0, 0, targetW, targetH);
+            ctx.restore();
+            canvas.toBlob(
+                (blob) => {
+                    if (!blob) reject(new Error("Failed to capture webcam frame."));
+                    else resolve(blob);
+                },
+                "image/jpeg",
+                0.86,
+            );
+        });
+    }
+
+    async function captureCurrentAngle(isManual = false) {
+        if (captureInFlight || !cameraStream || !faceSessionActive || faceCaptureState.completed) {
+            return;
+        }
+        const angle = faceCaptureState.next_angle;
+        if (!angle) return;
+
+        clearAutoCaptureTimer();
+        captureInFlight = true;
+        renderFaceCaptureUI();
+
+        try {
+            const blob = await captureVideoBlobMirrored();
+            const formData = new FormData();
+            formData.append("angle", angle);
+            formData.append("frame", blob, `${angle}.jpg`);
+
+            const response = await fetch("{{ url_for('auth.capture_registration_face') }}", {
+                method: "POST",
+                headers: {
+                    "X-CSRFToken": getCsrfToken(),
+                    "X-Requested-With": "XMLHttpRequest",
+                },
+                body: formData,
+            });
+            const data = await response.json().catch(() => null);
+            if (!data) {
+                throw new Error("Unexpected response from face verification server.");
+            }
+
+            if (data.status === "success") {
+                if (capturedThumbUrls[angle] && capturedThumbUrls[angle].startsWith("blob:")) {
+                    URL.revokeObjectURL(capturedThumbUrls[angle]);
+                }
+                capturedThumbUrls[angle] = URL.createObjectURL(blob);
+                setOvalState("success");
+                applyFaceCaptureSummary(data);
+
+                if (data.completed) {
+                    setFaceCaptureAlert(
+                        "All 5 live human face angles verified! Click Next Step to review and submit.",
+                        "success",
+                    );
+                    if (typeof showToast === "function") {
+                        showToast("All 5 live human face angles captured!", "Biometric Ready", "success");
+                    }
+                    stopLiveRegistrationCamera();
+                } else {
+                    const nextMeta = ANGLE_META[data.next_angle];
+                    setFaceCaptureAlert(
+                        `${ANGLE_META[angle].label} captured! Next: ${nextMeta ? nextMeta.prompt : ""}.`,
+                        "success",
+                    );
+                    setTimeout(() => setOvalState(null), 500);
+                    scheduleNextAutoCapture(1150);
+                }
+            } else if (data.status === "retry") {
+                setOvalState(data.reason === "human_face" || data.reason === "identity_mismatch" ? "error" : null);
+                applyFaceCaptureSummary(data);
+                setFaceCaptureAlert(
+                    data.message || "Adjust your face and try again.",
+                    data.reason === "angle" || data.reason === "out_of_order" ? "warning" : "danger",
+                );
+                scheduleNextAutoCapture(850);
+            } else {
+                setOvalState("error");
+                if (data.reason === "session_expired") {
+                    faceSessionActive = false;
+                    applyFaceCaptureSummary(data);
+                    setFaceCaptureAlert(
+                        data.message || "Face capture session expired. Click Start Live Camera to begin again.",
+                        "danger",
+                    );
+                    stopLiveRegistrationCamera();
+                    return;
+                }
+                setFaceCaptureAlert(
+                    data.message || "Live human face verification failed.",
+                    "danger",
+                );
+                scheduleNextAutoCapture(data.reason === "liveness" ? 1500 : 1200);
+            }
+        } catch (err) {
+            console.error("Face capture error:", err);
+            setOvalState("error");
+            setFaceCaptureAlert(err.message || "Network error while verifying face angle.", "danger");
+            scheduleNextAutoCapture(1400);
+        } finally {
+            captureInFlight = false;
+            renderFaceCaptureUI();
+        }
+    }
+
+    async function resetFaceCapture(showMessage = true) {
+        clearAutoCaptureTimer();
+        stopLiveRegistrationCamera();
+        revokeThumbUrls();
+        faceSessionActive = false;
+        try {
+            const response = await fetch("{{ url_for('auth.reset_registration_face_session') }}", {
+                method: "POST",
+                headers: {
+                    "X-CSRFToken": getCsrfToken(),
+                    "X-Requested-With": "XMLHttpRequest",
+                },
+            });
+            const data = await response.json().catch(() => null);
+            if (data) {
+                applyFaceCaptureSummary(data);
+            }
+        } catch (err) {
+            console.error("Reset face capture failed:", err);
+            applyFaceCaptureSummary({
+                required_angles: [...REQUIRED_ANGLES],
+                captured_angles: [],
+                remaining_angles: [...REQUIRED_ANGLES],
+                next_angle: "front",
+                completed: false,
+            });
+        }
+        setOvalState(null);
+        if (showMessage) {
+            setFaceCaptureAlert("All captured angles cleared. Click Start Live Camera to capture again.", "info");
+        } else {
+            setFaceCaptureAlert("", "info");
+        }
+    }
+
+    window.addEventListener("beforeunload", stopLiveRegistrationCamera);
 
     function submitRegistrationForm() {
         // Crucial Step: Wipe the draft from the browser before the form officially submits
@@ -847,50 +1405,79 @@
         document.getElementById("registrationForm").submit();
     }
 
+    function escapeHtml(value) {
+        const div = document.createElement("div");
+        div.textContent = value == null ? "" : String(value);
+        return div.innerHTML;
+    }
+
     function populateReviewSummary() {
         const tbody = document.getElementById("reviewTableBody");
         const role = document.getElementById("role").value;
-        const fileInput = document.getElementById("face_image");
 
         let rows = `
-            <tr><td class="fw-bold text-muted " style="width:35%">Role</td><td>${role.toUpperCase()}</td></tr>
-            <tr><td class="fw-bold text-muted ">Username</td><td>${document.getElementById("username").value || "--"}</td></tr>
-            <tr><td class="fw-bold text-muted ">Email Address</td><td>${document.getElementById("email").value || "--"}</td></tr>
-            <tr><td class="fw-bold text-muted ">Full Name</td><td>${document.getElementById("full_name").value || "--"}</td></tr>
-            <tr><td class="fw-bold text-muted ">Gender</td><td>${document.getElementById("gender").value || "--"}</td></tr>
-            <tr><td class="fw-bold text-muted ">Date of Birth</td><td>${document.getElementById("dob").value || "--"}</td></tr>
-            <tr><td class="fw-bold text-muted ">Mobile Number</td><td>${document.getElementById("mobile_no").value || "--"}</td></tr>
-            <tr><td class="fw-bold text-muted ">Father's Name</td><td>${document.getElementById("father_name").value || "--"}</td></tr>
-            <tr><td class="fw-bold text-muted ">Mother's Name</td><td>${document.getElementById("mother_name").value || "--"}</td></tr>
-            <tr><td class="fw-bold text-muted ">City / State / Pincode</td><td>${document.getElementById("city").value}, ${document.getElementById("state").value} - ${document.getElementById("pincode").value}</td></tr>
-            <tr><td class="fw-bold text-muted ">Address</td><td>${document.getElementById("address").value || "--"}</td></tr>
+            <tr><td class="fw-bold text-muted " style="width:35%">Role</td><td>${escapeHtml(role.toUpperCase())}</td></tr>
+            <tr><td class="fw-bold text-muted ">Username</td><td>${escapeHtml(document.getElementById("username").value || "--")}</td></tr>
+            <tr><td class="fw-bold text-muted ">Email Address</td><td>${escapeHtml(document.getElementById("email").value || "--")}</td></tr>
+            <tr><td class="fw-bold text-muted ">Full Name</td><td>${escapeHtml(document.getElementById("full_name").value || "--")}</td></tr>
+            <tr><td class="fw-bold text-muted ">Gender</td><td>${escapeHtml(document.getElementById("gender").value || "--")}</td></tr>
+            <tr><td class="fw-bold text-muted ">Date of Birth</td><td>${escapeHtml(document.getElementById("dob").value || "--")}</td></tr>
+            <tr><td class="fw-bold text-muted ">Mobile Number</td><td>${escapeHtml(document.getElementById("mobile_no").value || "--")}</td></tr>
+            <tr><td class="fw-bold text-muted ">Father's Name</td><td>${escapeHtml(document.getElementById("father_name").value || "--")}</td></tr>
+            <tr><td class="fw-bold text-muted ">Mother's Name</td><td>${escapeHtml(document.getElementById("mother_name").value || "--")}</td></tr>
+            <tr><td class="fw-bold text-muted ">City / State / Pincode</td><td>${escapeHtml(document.getElementById("city").value)}, ${escapeHtml(document.getElementById("state").value)} - ${escapeHtml(document.getElementById("pincode").value)}</td></tr>
+            <tr><td class="fw-bold text-muted ">Address</td><td>${escapeHtml(document.getElementById("address").value || "--")}</td></tr>
         `;
 
         if (role === "student") {
             const courseSelect = document.getElementById("course_id");
             const courseText = courseSelect.options[courseSelect.selectedIndex]?.text || "--";
             rows += `
-                <tr><td class="fw-bold text-muted ">Roll Number</td><td>${document.getElementById("roll_no").value || "--"}</td></tr>
-                <tr><td class="fw-bold text-muted ">Admission Number</td><td>${document.getElementById("admission_no").value || "--"}</td></tr>
-                <tr><td class="fw-bold text-muted ">Course / Session</td><td>${courseText} (${document.getElementById("session").value})</td></tr>
+                <tr><td class="fw-bold text-muted ">Roll Number</td><td>${escapeHtml(document.getElementById("roll_no").value || "--")}</td></tr>
+                <tr><td class="fw-bold text-muted ">Admission Number</td><td>${escapeHtml(document.getElementById("admission_no").value || "--")}</td></tr>
+                <tr><td class="fw-bold text-muted ">Course / Session</td><td>${escapeHtml(courseText)} (${escapeHtml(document.getElementById("session").value)})</td></tr>
             `;
         } else {
             const deptSelect = document.getElementById("department_id");
             const deptText = deptSelect.options[deptSelect.selectedIndex]?.text || "--";
             rows += `
-                <tr><td class="fw-bold text-muted ">Employee ID</td><td>${document.getElementById("employee_id").value || "--"}</td></tr>
-                <tr><td class="fw-bold text-muted ">Designation</td><td>${document.getElementById("designation").value || "--"}</td></tr>
-                <tr><td class="fw-bold text-muted ">Department</td><td>${deptText}</td></tr>
+                <tr><td class="fw-bold text-muted ">Employee ID</td><td>${escapeHtml(document.getElementById("employee_id").value || "--")}</td></tr>
+                <tr><td class="fw-bold text-muted ">Designation</td><td>${escapeHtml(document.getElementById("designation").value || "--")}</td></tr>
+                <tr><td class="fw-bold text-muted ">Department</td><td>${escapeHtml(deptText)}</td></tr>
             `;
         }
 
-        rows += `<tr><td class="fw-bold text-muted ">Uploaded Image File</td><td><i class="fa-solid fa-file-image text-primary me-1"></i> ${fileInput.files[0] ? fileInput.files[0].name : "--"}</td></tr>`;
+        const capturedCount = (faceCaptureState.captured_angles || []).length;
+        const thumbsHtml = REQUIRED_ANGLES
+            .filter((angle) => (faceCaptureState.captured_angles || []).includes(angle))
+            .map((angle) => {
+                const src = capturedThumbUrls[angle] || `/register/face-preview/${angle}`;
+                return `<img src="${src}" alt="${ANGLE_META[angle].label}" title="${ANGLE_META[angle].label}" />`;
+            })
+            .join("");
+
+        rows += `
+            <tr>
+                <td class="fw-bold text-muted ">Biometric Face Capture</td>
+                <td>
+                    <span class="badge ${faceCaptureState.completed ? "bg-success-subtle text-success" : "bg-danger-subtle text-danger"} border px-2 py-1">
+                        <i class="fa-solid ${faceCaptureState.completed ? "fa-shield-halved" : "fa-triangle-exclamation"} me-1"></i>
+                        ${capturedCount}/5 Live Human Angles Verified
+                    </span>
+                    ${thumbsHtml ? `<div class="reg-review-thumbs">${thumbsHtml}</div>` : ""}
+                </td>
+            </tr>
+        `;
 
         tbody.innerHTML = rows;
     }
 
     function jumpToStep(targetStep) {
         if (targetStep < 1 || targetStep > 5) return;
+
+        if (currentStep === 4 && targetStep !== 4 && cameraStream) {
+            stopLiveRegistrationCamera();
+        }
 
         for (let i = 1; i <= 5; i++) {
             const panel = document.getElementById(`step-${i}`);
@@ -975,6 +1562,21 @@
         toggleRoleFields();
         setDateConstraints();
         updateSessionOptions();
+
+        if (SERVER_FACE_CAPTURE) {
+            applyFaceCaptureSummary(SERVER_FACE_CAPTURE);
+            if ((SERVER_FACE_CAPTURE.captured_angles || []).length > 0) {
+                faceSessionActive = true;
+            }
+            if (SERVER_FACE_CAPTURE.completed) {
+                setFaceCaptureAlert(
+                    "All 5 live human face angles are already verified for this session. Proceed to review or click Retake All.",
+                    "success",
+                );
+            }
+        } else {
+            renderFaceCaptureUI();
+        }
 
         const urlParams = new URLSearchParams(window.location.search);
         const targetStepParam = parseInt(urlParams.get("step"), 10);

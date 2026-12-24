@@ -1,12 +1,17 @@
 # Purpose: Authentication, registration, and password recovery routes.
 # Registered by app.py; uses models.py/services and renders login, register, forgot/reset, and 500 templates.
 
+import hashlib
 import os
 import re
+import secrets
+import shutil
+import time
 from datetime import datetime, date
 import random
 import string
-from flask import Blueprint, render_template, request, redirect, url_for, flash, jsonify, current_app, session
+from threading import RLock
+from flask import Blueprint, Response, render_template, request, redirect, url_for, flash, jsonify, current_app, session
 from flask_login import login_user, logout_user, current_user, login_required
 from flask_wtf.csrf import validate_csrf, ValidationError
 from sqlalchemy import func
@@ -15,7 +20,19 @@ from extensions import db
 # Ensure Department and Course are imported
 from models import User, Student, FacultyStaff, Department, Course
 from services.notifications import create_notification
-from services.face_detection import extract_face_encoding, save_encoding
+from services.face_detection import (
+    FaceAnalysisError,
+    FaceLivenessError,
+    HumanFaceValidationError,
+    REQUIRED_REGISTRATION_ANGLES,
+    SAME_PERSON_ANGLE_THRESHOLD,
+    analyze_human_face,
+    compare_encodings,
+    compute_average_embedding,
+    decode_image_bytes,
+    evaluate_registration_angle,
+    save_encoding,
+)
 from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.security import generate_password_hash
 from itsdangerous import URLSafeTimedSerializer, SignatureExpired, BadTimeSignature
@@ -26,6 +43,66 @@ from services.email import EmailDeliveryError, deliver_password_reset_email
 auth_bp = Blueprint('auth', __name__)
 
 EMAIL_REGEX = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$'
+
+# Server-side multi-angle live face capture sessions for registration
+registration_face_sessions = {}
+registration_face_sessions_lock = RLock()
+REGISTRATION_FACE_SESSION_TTL_SECONDS = 600
+MAX_CAPTURE_FRAME_BYTES = 2 * 1024 * 1024
+
+
+def _prune_expired_face_sessions(now=None):
+    current_time = time.time() if now is None else now
+    expired_ids = [
+        sid for sid, entry in registration_face_sessions.items()
+        if current_time - entry.get('updated_at', 0) > REGISTRATION_FACE_SESSION_TTL_SECONDS
+    ]
+    for sid in expired_ids:
+        registration_face_sessions.pop(sid, None)
+
+
+def _empty_face_session_summary():
+    return {
+        'required_angles': list(REQUIRED_REGISTRATION_ANGLES),
+        'captured_angles': [],
+        'remaining_angles': list(REQUIRED_REGISTRATION_ANGLES),
+        'next_angle': REQUIRED_REGISTRATION_ANGLES[0],
+        'completed': False,
+    }
+
+
+def _face_session_summary(face_session):
+    if not isinstance(face_session, dict):
+        return _empty_face_session_summary()
+    captures = face_session.get('captures', {})
+    captured = [angle for angle in REQUIRED_REGISTRATION_ANGLES if angle in captures]
+    remaining = [angle for angle in REQUIRED_REGISTRATION_ANGLES if angle not in captures]
+    return {
+        'required_angles': list(REQUIRED_REGISTRATION_ANGLES),
+        'captured_angles': captured,
+        'remaining_angles': remaining,
+        'next_angle': remaining[0] if remaining else None,
+        'completed': len(remaining) == 0,
+    }
+
+
+def _get_registration_face_session():
+    sid = session.get('registration_face_session_id')
+    if not isinstance(sid, str) or not sid:
+        return None, None
+    with registration_face_sessions_lock:
+        _prune_expired_face_sessions()
+        entry = registration_face_sessions.get(sid)
+        if not isinstance(entry, dict):
+            return None, None
+        return sid, entry
+
+
+def _clear_registration_face_session():
+    sid = session.pop('registration_face_session_id', None)
+    if isinstance(sid, str) and sid:
+        with registration_face_sessions_lock:
+            registration_face_sessions.pop(sid, None)
 
 
 def allowed_file(filename):
@@ -297,37 +374,55 @@ def register():
                     'Invalid Date of Birth format. Please select a valid date.', 'danger')
                 return redirect(url_for('auth.register', step=2))
 
-        # 3. File Upload & AI Face Extraction
-        file = request.files.get('face_image')
-        face_img_path = None
-        encoding_file_path = None
-
-        if not file or not allowed_file(file.filename):
+        # 3. Verified Multi-Angle Live Human Face Capture
+        face_session_id, face_session = _get_registration_face_session()
+        face_summary = _face_session_summary(face_session)
+        if not face_session_id or not face_session or not face_summary['completed']:
             session['registration_draft'] = current_draft
             flash(
-                'Invalid file upload. Please upload a valid .png, .jpg, or .jpeg photo.', 'danger')
+                'Please complete the live multi-angle human face capture (Front, Left, Right, Up, Down) before submitting.',
+                'danger',
+            )
             return redirect(url_for('auth.register', step=4))
 
-        filename = secure_filename(f"{username}_{file.filename}")
-        filepath = os.path.join(
-            current_app.config['UPLOAD_FOLDER_FACES'], filename)
-        file.save(filepath)
-        face_img_path = filepath
+        captures = face_session['captures']
+        safe_username = secure_filename(username) or f"user_{secrets.token_hex(6)}"
+        front_filename = f"{safe_username}_front.jpg"
+        faces_dir = current_app.config['UPLOAD_FOLDER_FACES']
+        encodings_dir = current_app.config['UPLOAD_FOLDER_ENCODINGS']
+        angles_dir = os.path.join(faces_dir, 'angles', safe_username)
+        face_img_path = os.path.join(faces_dir, front_filename)
+        enc_filename = f"{safe_username}_encoding.npy"
+        encoding_file_path = os.path.join(encodings_dir, enc_filename)
 
-        embedding = extract_face_encoding(filepath)
+        try:
+            os.makedirs(faces_dir, exist_ok=True)
+            os.makedirs(encodings_dir, exist_ok=True)
+            os.makedirs(angles_dir, exist_ok=True)
 
-        if embedding is None:
-            if os.path.exists(filepath):
-                os.remove(filepath)
+            embedding = compute_average_embedding(
+                [captures[angle]['embedding'] for angle in REQUIRED_REGISTRATION_ANGLES]
+            )
+            with open(face_img_path, 'wb') as front_file:
+                front_file.write(captures['front']['image_bytes'])
 
+            for angle in REQUIRED_REGISTRATION_ANGLES:
+                angle_path = os.path.join(angles_dir, f"{angle}.jpg")
+                with open(angle_path, 'wb') as angle_file:
+                    angle_file.write(captures[angle]['image_bytes'])
+
+            save_encoding(encoding_file_path, embedding)
+        except Exception as err:
+            if os.path.exists(face_img_path):
+                os.remove(face_img_path)
+            if os.path.exists(encoding_file_path):
+                os.remove(encoding_file_path)
+            if os.path.exists(angles_dir):
+                shutil.rmtree(angles_dir, ignore_errors=True)
+            current_app.logger.exception('Failed to save multi-angle face enrollment files.')
             session['registration_draft'] = current_draft
-            flash('Warning: Could not detect a clear human face in the uploaded photo. Please upload a clear photo.', 'warning')
+            flash(f'Could not process captured face images: {str(err)}', 'danger')
             return redirect(url_for('auth.register', step=4))
-
-        enc_filename = f"{username}_encoding.npy"
-        encoding_file_path = os.path.join(
-            current_app.config['UPLOAD_FOLDER_ENCODINGS'], enc_filename)
-        save_encoding(encoding_file_path, embedding)
 
         # 4. Database Transaction
         try:
@@ -367,7 +462,7 @@ def register():
                 )
                 db.session.add(student_profile)
 
-            elif role in ['faculty', 'staff']:
+            elif role in ['teacher', 'faculty', 'staff']:
                 # Convert the department ID to an integer securely
                 dept_val = int(current_draft['department_id']) if current_draft.get(
                     'department_id') and current_draft['department_id'].isdigit() else None
@@ -394,12 +489,19 @@ def register():
                 db.session.add(faculty_profile)
 
             db.session.commit()
+            _clear_registration_face_session()
             session.pop('registration_draft', None)
             flash('Registration completed successfully! Please sign in.', 'success')
             return redirect(url_for('auth.login'))
 
         except SQLAlchemyError as err:
             db.session.rollback()
+            if os.path.exists(face_img_path):
+                os.remove(face_img_path)
+            if os.path.exists(encoding_file_path):
+                os.remove(encoding_file_path)
+            if os.path.exists(angles_dir):
+                shutil.rmtree(angles_dir, ignore_errors=True)
             session['registration_draft'] = current_draft
             flash(
                 f'An error occurred during registration: {str(err)}', 'danger')
@@ -409,8 +511,268 @@ def register():
     draft_data = session.pop('registration_draft', None)
     departments = Department.query.order_by(Department.name).all()
     courses = Course.query.order_by(Course.name).all()
+    _, face_session = _get_registration_face_session()
+    face_capture_summary = _face_session_summary(face_session)
 
-    return render_template('register.html', draft_data=draft_data, departments=departments, courses=courses)
+    return render_template(
+        'register.html',
+        draft_data=draft_data,
+        departments=departments,
+        courses=courses,
+        face_capture_summary=face_capture_summary,
+    )
+
+
+# ==============================================================================
+# LIVE MULTI-ANGLE HUMAN FACE REGISTRATION API
+# ==============================================================================
+@auth_bp.route('/register/face-session', methods=['POST'])
+@limiter.limit("15 per minute", key_func=get_remote_address)
+def start_registration_face_session():
+    """Start a fresh server-side multi-angle human face enrollment session."""
+    now = time.time()
+    new_sid = secrets.token_urlsafe(24)
+    old_sid = session.get('registration_face_session_id')
+    entry = {
+        'created_at': now,
+        'updated_at': now,
+        'captures': {},
+    }
+    with registration_face_sessions_lock:
+        _prune_expired_face_sessions(now)
+        if isinstance(old_sid, str) and old_sid:
+            registration_face_sessions.pop(old_sid, None)
+        registration_face_sessions[new_sid] = entry
+    session['registration_face_session_id'] = new_sid
+
+    return jsonify({
+        'status': 'success',
+        'message': 'Live face scan session started. Look straight ahead to capture the Front angle.',
+        **_face_session_summary(entry),
+    })
+
+
+@auth_bp.route('/register/face-capture', methods=['POST'])
+@limiter.limit("60 per minute", key_func=get_remote_address)
+def capture_registration_face():
+    """Validate a single live webcam frame for human face, liveness, pose angle, and identity consistency."""
+    sid, face_session = _get_registration_face_session()
+    if not sid or face_session is None:
+        return jsonify({
+            'status': 'error',
+            'reason': 'session_expired',
+            'message': 'Face capture session expired. Click Start Live Camera to begin again.',
+            **_empty_face_session_summary(),
+        }), 403
+
+    angle = request.form.get('angle', '').strip().lower()
+    if angle not in REQUIRED_REGISTRATION_ANGLES:
+        return jsonify({
+            'status': 'error',
+            'reason': 'invalid_angle',
+            'message': f'Unsupported face angle: {angle or "unknown"}.',
+            **_face_session_summary(face_session),
+        }), 400
+
+    with registration_face_sessions_lock:
+        summary = _face_session_summary(face_session)
+        expected_angle = summary['next_angle']
+        if expected_angle is None:
+            return jsonify({
+                'status': 'success',
+                'message': 'All required face angles are already captured.',
+                **summary,
+            })
+        if angle != expected_angle:
+            return jsonify({
+                'status': 'retry',
+                'reason': 'out_of_order',
+                'message': f'Please capture the {expected_angle.capitalize()} angle next.',
+                **summary,
+            })
+
+    frame_file = request.files.get('frame')
+    if not frame_file:
+        return jsonify({
+            'status': 'retry',
+            'reason': 'missing_frame',
+            'message': 'No live camera frame received. Try capturing again.',
+            **_face_session_summary(face_session),
+        })
+
+    frame_bytes = frame_file.read(MAX_CAPTURE_FRAME_BYTES + 1)
+    if len(frame_bytes) > MAX_CAPTURE_FRAME_BYTES:
+        return jsonify({
+            'status': 'error',
+            'reason': 'frame_too_large',
+            'message': 'Captured frame exceeds the maximum allowed size.',
+            **_face_session_summary(face_session),
+        }), 413
+
+    frame_hash = hashlib.sha256(frame_bytes).hexdigest()
+    with registration_face_sessions_lock:
+        existing_hashes = {
+            item.get('sha256') for item in face_session.get('captures', {}).values()
+        }
+    if frame_hash in existing_hashes:
+        return jsonify({
+            'status': 'retry',
+            'reason': 'duplicate_frame',
+            'message': 'Duplicate frame detected. Move your head to the requested angle and capture a live frame.',
+            **_face_session_summary(face_session),
+        })
+
+    try:
+        from routes.main import load_system_settings
+        ai_settings = load_system_settings()
+        image = decode_image_bytes(frame_bytes)
+        analysis = analyze_human_face(
+            image,
+            require_liveness=True,
+            min_det_score=ai_settings['min_human_det_score'],
+            liveness_threshold=ai_settings['liveness_threshold'],
+        )
+    except HumanFaceValidationError as error:
+        return jsonify({
+            'status': 'retry',
+            'reason': 'human_face',
+            'message': str(error),
+            **_face_session_summary(face_session),
+        })
+    except FaceLivenessError:
+        return jsonify({
+            'status': 'error',
+            'reason': 'liveness',
+            'message': (
+                'Live human face could not be confirmed. Printed photos, phone screens, '
+                'and static images are not allowed.'
+            ),
+            **_face_session_summary(face_session),
+        }), 403
+    except FaceAnalysisError:
+        current_app.logger.exception('Registration human-face analysis failed.')
+        return jsonify({
+            'status': 'error',
+            'reason': 'engine',
+            'message': 'Face analysis service is currently unavailable. Please try again shortly.',
+            **_face_session_summary(face_session),
+        }), 503
+
+    with registration_face_sessions_lock:
+        # Re-verify session is still valid and angle matches expected next step
+        current_sid, current_session = _get_registration_face_session()
+        if current_sid != sid or current_session is None:
+            return jsonify({
+                'status': 'error',
+                'reason': 'session_expired',
+                'message': 'Face capture session expired. Click Start Live Camera to begin again.',
+                **_empty_face_session_summary(),
+            }), 403
+
+        summary = _face_session_summary(current_session)
+        if angle != summary['next_angle']:
+            return jsonify({
+                'status': 'retry',
+                'reason': 'out_of_order',
+                'message': f'Please capture the {(summary["next_angle"] or "front").capitalize()} angle next.',
+                **summary,
+            })
+
+        baseline = current_session['captures'].get('front')
+        angle_valid, angle_message = evaluate_registration_angle(
+            angle,
+            analysis['yaw'],
+            analysis['pitch'],
+            baseline=baseline,
+        )
+        if not angle_valid:
+            return jsonify({
+                'status': 'retry',
+                'reason': 'angle',
+                'message': angle_message,
+                'yaw': round(analysis['yaw'], 3),
+                'pitch': round(analysis['pitch'], 3),
+                **summary,
+            })
+
+        if angle != 'front' and baseline is not None:
+            same_person_threshold = ai_settings['same_person_angle_threshold']
+            same_person, _similarity = compare_encodings(
+                baseline['embedding'],
+                analysis['embedding'],
+                same_person_threshold,
+            )
+            if not same_person:
+                return jsonify({
+                    'status': 'retry',
+                    'reason': 'identity_mismatch',
+                    'message': (
+                        'Face does not match the person captured in the Front angle. '
+                        'Please keep the same person in front of the camera.'
+                    ),
+                    **summary,
+                })
+
+        current_session['captures'][angle] = {
+            'image_bytes': frame_bytes,
+            'embedding': analysis['embedding'],
+            'yaw': analysis['yaw'],
+            'pitch': analysis['pitch'],
+            'det_score': analysis['det_score'],
+            'live_score': analysis['live_score'],
+            'sha256': frame_hash,
+            'captured_at': time.time(),
+        }
+        current_session['updated_at'] = time.time()
+        updated_summary = _face_session_summary(current_session)
+
+    return jsonify({
+        'status': 'success',
+        'angle': angle,
+        'message': (
+            'All 5 live human face angles captured and verified!'
+            if updated_summary['completed']
+            else angle_message
+        ),
+        'det_score': round(analysis['det_score'], 3),
+        'live_score': (
+            round(analysis['live_score'], 3)
+            if analysis['live_score'] is not None
+            else None
+        ),
+        'yaw': round(analysis['yaw'], 3),
+        'pitch': round(analysis['pitch'], 3),
+        **updated_summary,
+    })
+
+
+@auth_bp.route('/register/face-reset', methods=['POST'])
+@limiter.limit("15 per minute", key_func=get_remote_address)
+def reset_registration_face_session():
+    """Clear any captured live registration angles for the current browser session."""
+    _clear_registration_face_session()
+    return jsonify({
+        'status': 'success',
+        'message': 'Captured face angles cleared. Start again from Front.',
+        **_empty_face_session_summary(),
+    })
+
+
+@auth_bp.route('/register/face-preview/<angle>', methods=['GET'])
+def preview_registration_face_angle(angle):
+    """Serve a session-scoped thumbnail preview for an already-verified captured angle."""
+    angle_key = (angle or '').strip().lower()
+    if angle_key not in REQUIRED_REGISTRATION_ANGLES:
+        return '', 404
+    _, face_session = _get_registration_face_session()
+    if not face_session:
+        return '', 404
+    capture = face_session.get('captures', {}).get(angle_key)
+    if not capture or not capture.get('image_bytes'):
+        return '', 404
+    response = Response(capture['image_bytes'], mimetype='image/jpeg')
+    response.headers['Cache-Control'] = 'no-store'
+    return response
 
 
 # ==============================================================================

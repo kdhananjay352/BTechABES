@@ -914,6 +914,198 @@ header.navbar {
     width: 100%;
 }
 
+/* -- Multi-Angle Live Face Capture (Registration Step 4) -- */
+.reg-camera-shell {
+    position: relative;
+    width: 100%;
+    max-width: 560px;
+    aspect-ratio: 4 / 3;
+    margin: 0 auto;
+    border-radius: 14px;
+    overflow: hidden;
+    background: #0f172a;
+    border: 2px solid var(--bs-border-color);
+    box-shadow: 0 10px 24px rgba(15, 23, 42, 0.16);
+}
+
+.reg-camera-video {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    transform: scaleX(-1);
+    display: block;
+}
+
+.reg-camera-placeholder {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 1.5rem;
+    text-align: center;
+    color: #cbd5e1;
+    background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+    z-index: 2;
+}
+
+.reg-face-overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+    z-index: 3;
+}
+
+.reg-face-oval {
+    width: clamp(150px, 44%, 250px);
+    height: clamp(190px, 68%, 310px);
+    border: 3px dashed rgba(255, 255, 255, 0.85);
+    border-radius: 50% / 44%;
+    box-shadow: 0 0 0 999px rgba(15, 23, 42, 0.28);
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.reg-face-oval.is-success {
+    border-style: solid;
+    border-color: #22c55e;
+}
+
+.reg-face-oval.is-error {
+    border-style: solid;
+    border-color: #ef4444;
+}
+
+.reg-angle-badge {
+    position: absolute;
+    top: 0.75rem;
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 0.35rem 0.9rem;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.84);
+    color: #ffffff;
+    font-size: 0.78rem;
+    font-weight: 600;
+    white-space: nowrap;
+    max-width: calc(100% - 1.5rem);
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.reg-direction-arrow {
+    position: absolute;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    background: rgba(37, 99, 235, 0.88);
+    color: #ffffff;
+    font-size: 1.15rem;
+    box-shadow: 0 0 0 6px rgba(37, 99, 235, 0.24);
+    animation: reg-pulse 1.2s ease-in-out infinite;
+}
+
+.reg-direction-arrow.pos-left { left: 1rem; top: 50%; transform: translateY(-50%); }
+.reg-direction-arrow.pos-right { right: 1rem; top: 50%; transform: translateY(-50%); }
+.reg-direction-arrow.pos-up { top: 3.1rem; left: 50%; transform: translateX(-50%); }
+.reg-direction-arrow.pos-down { bottom: 0.9rem; left: 50%; transform: translateX(-50%); }
+
+@keyframes reg-pulse {
+    0%, 100% { opacity: 0.72; }
+    50% { opacity: 1; }
+}
+
+.reg-angles-grid {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 0.55rem;
+}
+
+.reg-angle-card {
+    position: relative;
+    border: 1.5px solid var(--bs-border-color);
+    border-radius: 10px;
+    padding: 0.4rem;
+    text-align: center;
+    background: var(--bs-tertiary-bg);
+    transition: border-color 0.2s ease, transform 0.2s ease, background-color 0.2s ease;
+}
+
+.reg-angle-card.is-active {
+    border-color: var(--primary-color);
+    background: rgba(37, 99, 235, 0.08);
+    transform: translateY(-1px);
+}
+
+.reg-angle-card.is-captured {
+    border-color: #16a34a;
+    background: rgba(22, 163, 74, 0.08);
+}
+
+.reg-angle-thumb {
+    width: 100%;
+    aspect-ratio: 4 / 3;
+    border-radius: 7px;
+    overflow: hidden;
+    background: rgba(15, 23, 42, 0.08);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--bs-secondary-color);
+    margin-bottom: 0.3rem;
+}
+
+.reg-angle-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.reg-angle-label {
+    font-size: 0.72rem;
+    font-weight: 600;
+    line-height: 1.2;
+}
+
+.reg-angle-check {
+    position: absolute;
+    top: 0.25rem;
+    right: 0.25rem;
+    font-size: 0.85rem;
+    color: #16a34a;
+    background: var(--bs-body-bg);
+    border-radius: 50%;
+    line-height: 1;
+}
+
+.reg-review-thumbs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    margin-top: 0.35rem;
+}
+
+.reg-review-thumbs img {
+    width: 58px;
+    height: 44px;
+    object-fit: cover;
+    border-radius: 6px;
+    border: 1.5px solid #16a34a;
+}
+
+@media (max-width: 575.98px) {
+    .reg-angles-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+}
+
 /* ==========================================================================
    10) Footer
    ========================================================================== */

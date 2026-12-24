@@ -152,6 +152,35 @@ class AttendanceRecord(Model):
     time_out = db.Column(db.DateTime, nullable=True)
     total_hours = db.Column(db.Float, nullable=True)
 
+    punches = db.relationship(
+        'AttendancePunch',
+        backref='attendance_record',
+        order_by='AttendancePunch.punched_at.asc(), AttendancePunch.id.asc()',
+        cascade='all, delete-orphan',
+        lazy=True,
+    )
+
+
+class AttendancePunch(Model):
+    """Individual timestamped punch event linked to a user's daily AttendanceRecord."""
+    __tablename__ = 'attendance_punches'
+    __table_args__ = (
+        Index('ix_attendance_punches_record_time', 'attendance_record_id', 'punched_at'),
+        Index('ix_attendance_punches_user_time', 'user_id', 'punched_at'),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    attendance_record_id = db.Column(
+        db.Integer,
+        db.ForeignKey('attendance_records.id'),
+        nullable=False,
+    )
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    punched_at = db.Column(db.DateTime, nullable=False, default=datetime.now)
+    punch_order = db.Column(db.Integer, nullable=False)
+    verification_method = db.Column(db.String(50), nullable=False, default='Face AI')
+    marked_by_operator_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=True)
+
 
 class Holiday(Model):
     """A date range that applies as a holiday to all account roles."""

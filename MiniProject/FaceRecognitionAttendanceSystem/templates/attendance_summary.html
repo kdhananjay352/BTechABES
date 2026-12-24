@@ -314,7 +314,7 @@
                         <th scope="col"><i class="fa-solid fa-user me-1"></i>Name</th>
                         <th scope="col"><i class="fa-solid fa-user-tag me-1"></i>Role</th>
                         <th scope="col"><i class="fa-solid fa-book-bookmark me-1"></i>Branch / Department</th>
-                        <th scope="col"><i class="fa-solid fa-clock me-1"></i>Date & Time</th>
+                        <th scope="col"><i class="fa-solid fa-clock me-1"></i>Date, First–Last &amp; Duration</th>
                         <th scope="col"><i class="fa-solid fa-shield-halved me-1"></i>Verification Method</th>
                         <th scope="col" class="text-center"><i class="fa-solid fa-clipboard-user me-1"></i>Status</th>
                         <th scope="col"><i class="fa-solid fa-comment-dots me-1"></i>Remarks</th>
@@ -327,7 +327,17 @@
                         <td>{{ row.name }}</td>
                         <td>{{ row.role }}</td>
                         <td>{{ row.course }}</td>
-                        <td>{{ row.date }}{% if row.time_in != '-' %}, {{ row.time_in }}{% endif %}</td>
+                        <td>
+                            <div>{{ row.date }}{% if row.time_in != '-' %}, {{ row.time_in }}{% if row.time_out != '-' %} – {{ row.time_out }}{% endif %}{% endif %}</div>
+                            {% if row.punch_count and row.punch_count > 0 %}
+                            <div class="d-flex flex-wrap gap-1 mt-1">
+                                <span class="badge bg-info-subtle text-info border border-info-subtle" style="font-size: 0.68rem;">{{ row.punch_count }} {{ 'punch' if row.punch_count == 1 else 'punches' }}</span>
+                                {% if row.total_hours != '-' %}
+                                <span class="badge bg-primary-subtle text-primary border border-primary-subtle" style="font-size: 0.68rem;">{{ row.total_hours }} hrs</span>
+                                {% endif %}
+                            </div>
+                            {% endif %}
+                        </td>
                         <td><span class="badge text-body border"><i class="fa-solid fa-shield-halved text-primary me-1"></i>{{ row.verification_method }}</span></td>
                         <td class="text-center">
                             <span class="badge {% if row.status == 'Present' %}bg-success-subtle text-success border-success-subtle{% elif row.status == 'Holiday' %}bg-info-subtle text-info border-info-subtle{% elif row.status == 'Leave' %}bg-warning-subtle text-warning border-warning-subtle{% else %}bg-danger-subtle text-danger border-danger-subtle{% endif %} border px-3 py-1">

@@ -36,6 +36,7 @@ FaceRecognitionAttendanceSystem/
 ├── config.py                      # Environment, email, and upload configuration
 ├── create_admin.py                # Interactive administrator account provisioning
 ├── env_loader.py                  # Loads private .env settings
+├── evaluate_thresholds.py         # CLI benchmark for similarity, liveness, and 5-angle thresholds
 ├── extensions.py                  # Database, login, CSRF, and limiter instances
 ├── print_embedding_dimension.py  # Optional CLI for checking a saved embedding's dimension
 ├── import_image_users.py          # Optional image-based test-user import
@@ -266,7 +267,11 @@ profile details.
 | Route                        | Purpose                                         |
 | ---------------------------- | ----------------------------------------------- |
 | `/login`                     | Authenticate a user                             |
-| `/register`                  | Create a student/faculty/staff account          |
+| `/register`                  | Create a student/faculty/staff account (requires 5-angle live scan) |
+| `/register/face-session`     | Start or reset a live multi-angle registration capture session      |
+| `/register/face-capture`     | Validate a live frame (human face, liveness, pose, same-person)     |
+| `/register/face-reset`       | Clear captured live registration angles                             |
+| `/register/face-preview/<angle>` | Serve session-scoped thumbnail preview for a verified angle     |
 | `/forgot-password`           | Request a password-reset link                   |
 | `/reset-password/<token>`    | Set a new password using a valid reset link     |
 | `/attendance`                | Attendance terminal and live camera page        |
@@ -291,6 +296,109 @@ profile details.
 | `/change-password`           | Change the authenticated user's password        |
 | `/settings`                  | Role-aware system and personal settings         |
 
+## Live Multi-Angle Registration & Face Recognition Thresholds
+
+This section documents how live human-face enrollment works, what each threshold controls, why cosine similarity values look smaller than percentages, and real benchmark data from this project for presentation/viva reference.
+
+### How Live Multi-Angle Registration Works
+
+During Step 4 of `/register`, static file uploads are replaced with a guided, mirrored webcam capture requiring **5 distinct live human-face angles** (`front`, `left`, `right`, `up`, `down`). Every captured frame is validated server-side before acceptance:
+
+1. **Image & resolution check**: Valid BGR image, minimum `240 × 180` px, max `2 MB` per frame.
+2. **Single human face only**: Exactly `1` face detected; empty scenes, objects, animals, cartoons, and multi-person frames are rejected.
+3. **Detection confidence (`min_human_det_score`)**: Filters out weak or false-positive detections.
+4. **Human landmark & proportion checks**: Validates bounding-box aspect ratio (`0.50 – 1.45`), minimum face size (`80 × 80` px and `≥ 15%` of frame height), upright eye alignment, eye/mouth widths, vertical eye-to-mouth span, and nose bounds.
+5. **Lighting & sharpness checks**: Grayscale brightness between `35.0 – 235.0`; Laplacian sharpness variance `≥ 20.0`.
+6. **Anti-spoof liveness (`liveness_threshold`)**: InsightFace RGB liveness addon confirms a live face (rejects printed photos, phone screens, and static images).
+7. **Pose & duplicate checks**: Ensures each frame matches the requested head turn/tilt relative to `front` (`yaw` delta `±0.14`, `pitch` delta `±0.08`, cross-axis drift `≤ 0.25`) and rejects identical SHA-256 frame reuse.
+8. **Same-person consistency (`same_person_angle_threshold`)**: Compares `left`/`right`/`up`/`down` against the `front` embedding so another person cannot swap in mid-capture.
+9. **Averaged 512-d embedding**: All 5 verified embeddings are L2-normalized, averaged, and re-normalized into a single 512-d `.npy` vector (`static/uploads/encodings/<username>_encoding.npy`). The front photo is saved as the profile avatar (`static/uploads/faces/<username>_front.jpg`) and all 5 angles are stored under `static/uploads/faces/angles/<username>/`.
+
+### Configurable AI Thresholds (Admin **Settings → Facial Recognition Parameters**)
+
+All four thresholds are stored in SQLite (`system_settings`) and can be adjusted live by an administrator without editing code or restarting the server. Values outside `0.00 – 1.00` are rejected on save and fall back to defaults on load.
+
+| Setting Key | Purpose | Previous Default | Current Default | Valid Range | Recommended Range |
+| --- | --- | ---: | ---: | :---: | :---: |
+| `ai_threshold` | Attendance cosine similarity match | `0.40` (DB/code) | **`0.55`** | `0.00 – 1.00` | `0.50 – 0.65` |
+| `same_person_angle_threshold` | Registration match (`left`/`right`/`up`/`down` vs. `front`) | `0.30` (hardcoded) | **`0.50`** | `0.00 – 1.00` | `0.45 – 0.60` |
+| `liveness_threshold` | InsightFace anti-spoof live confidence | `0.80` (hardcoded) | **`0.85`** | `0.00 – 1.00` | `0.80 – 0.92` |
+| `min_human_det_score` | Minimum human-face detector confidence | `0.65` (hardcoded) | **`0.68`** | `0.00 – 1.00` | `0.65 – 0.75` |
+
+### Why Cosine Similarity Uses `0.40 – 0.55` (Not `0.85 – 0.90`)
+
+InsightFace `buffalo_l` (ArcFace) produces **512-dimensional embeddings** trained on a hypersphere using angular margin loss — so cosine similarity does **not** behave like a percentage:
+
+- **Different people** typically score near **`-0.24` to `0.22`** (almost orthogonal vectors, mean `≈ 0.007`).
+- **The same person** on a real webcam across slight lighting, distance, expression, glasses, or angle changes typically scores **`0.45` to `0.81`**.
+- **Scores `0.85+`** generally occur only between nearly identical images. Setting the threshold too high (e.g., `0.80+`) causes frequent false rejections for genuine users.
+
+### Benchmark Data (For Presentation / Viva)
+
+#### 1. Pairwise Impostor Sweep (523 Saved Embeddings = 136,503 Unique Pairs)
+
+| Threshold | Pairs ≥ T | FAR (%) | Interpretation |
+| ---: | ---: | ---: | --- |
+| `0.30` | 34 | `0.0249%` | Previous registration angle default |
+| `0.40` | 25 | `0.0183%` | Previous attendance default |
+| `0.45` | 24 | `0.0176%` | Slightly stricter |
+| **`0.50`** | **21** | **`0.0154%`** | **Current registration angle default** |
+| **`0.55`** | **20** | **`0.0147%`** | **Current attendance default** |
+| `0.60` | 17 | `0.0125%` | High-security setting |
+| `0.65` | 13 | `0.0095%` | Stricter (may reject dim/angled shots) |
+| `0.70` | 10 | `0.0073%` | Very strict |
+
+Distribution summary: `min = -0.2361`, `median = 0.0051`, `mean = 0.0066`, `p95 = 0.1059`, `p99 = 0.1537`, `p99.9 = 0.2256`, `max = 1.0000` *(includes a few duplicate/same-person accounts in the dataset, so true impostor FAR is even lower).*
+
+#### 2. Sample 5-Angle Live Capture Evaluation (`jigar`)
+
+Active thresholds: `ai=0.55`, `angle_match=0.50`, `liveness=0.85`, `det_score=0.68`.
+
+| Angle | Det | Live | Yaw | Pitch | Sim vs. Front | Bright | Sharp | Status |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `front` | `0.738` | `0.999` | `0.014` | `0.492` | `1.000` | `99.8` | `87.1` | OK |
+| `left` | `0.708` | `0.990` | `-0.364` | `0.512` | `0.683` | `112.5` | `79.7` | OK |
+| `right` | `0.723` | `1.000` | `0.445` | `0.546` | `0.698` | `113.2` | `130.7` | OK |
+| `up` | `0.806` | `0.998` | `0.006` | `0.196` | `0.673` | `127.0` | `257.9` | OK |
+| `down` | `0.751` | `0.999` | `0.013` | `0.630` | `0.812` | `104.8` | `89.2` | OK |
+| **MIN** | **`0.708`** | **`0.990`** | **`-0.364`** | **`0.196`** | **`0.673`** | **`99.8`** | **`79.7`** | — |
+| **MAX** | **`0.806`** | **`1.000`** | **`0.445`** | **`0.630`** | **`1.000`** | **`127.0`** | **`257.9`** | — |
+
+Key presentation takeaways from this capture:
+
+- **`Det` (`0.708 – 0.806` vs. `≥ 0.68`, margin `+0.028`)**: Tightest gate — side views hide part of the face, so raising `min_human_det_score` to `0.75+` would reject valid captures. Lower to `0.65` if users with glasses or dimmer rooms struggle.
+- **`Live` (`0.990 – 1.000` vs. `≥ 0.85`, margin `+0.140`)**: Very strong separation between live human faces and photos/screens.
+- **`Sim` non-front (`0.673 – 0.812` vs. `≥ 0.50`, margin `+0.173`)**: Even strong head turns/tilts clearly match the same person while staying far above impostor scores (`~0.007` mean).
+- **Pose deltas vs. `front`**: `left` yaw `-0.378` (`2.7×` min), `right` yaw `+0.431` (`3.1×` min), `up` pitch `-0.296` (`3.7×` min), `down` pitch `+0.138` (`1.7×` min).
+- **Image quality**: Indoor brightness (`99.8 – 127.0` vs. `35 – 235`) and sharpness (`79.7 – 257.9` vs. `≥ 20.0`, `4× – 13×` above floor) are well inside safe limits.
+
+### Running the Threshold Evaluation Script
+
+Use `evaluate_thresholds.py` to test or demonstrate thresholds live:
+
+```bash
+# 1. Fast impostor/FAR benchmark across all saved .npy encodings (no model load needed)
+python evaluate_thresholds.py
+
+# 2. Custom threshold sweep
+python evaluate_thresholds.py --thresholds 0.30 0.40 0.45 0.50 0.55 0.60 0.65 0.70
+
+# 3. Inspect a registered user's 5-angle captures against active DB thresholds
+python evaluate_thresholds.py --mode angles --angles-dir static/uploads/faces/angles/<username>
+
+# 4. Compare a fresh selfie against all enrolled encodings (genuine vs. impostor)
+python evaluate_thresholds.py --mode compare --probe path/to/selfie.jpg --expected-user <username>
+
+# Presentation demo commands (using .venv directly for sample user `jigar`)
+# Shows MIN/MAX per metric on 5 registered angles
+.venv/bin/python evaluate_thresholds.py --mode angles --angles-dir static/uploads/faces/angles/jigar
+
+# Shows Accepted? True/False across thresholds for a fresh selfie
+.venv/bin/python evaluate_thresholds.py --mode compare --probe path/to/new_selfie.jpg --expected-user jigar
+```
+
+> **Note**: InsightFace 2.1 emits a harmless third-party `FutureWarning` from `insightface/utils/face_align.py` under `scikit-image 0.26` (`estimate` → `from_estimate`). `evaluate_thresholds.py` filters only that specific warning so real errors stay visible.
+
 ## Documentation
 
 - [Project Documentation](PROJECT_DOCUMENTATION.md): architecture, database schema, diagrams, workflows, and deployment notes.
@@ -301,7 +409,7 @@ profile details.
 
 - Existing SQLite databases may need a migration for the unique attendance constraint and the `system_settings` table. `db.create_all()` does not alter existing tables.
 - On startup, `db.create_all()` creates the `notifications`, `holidays`, `leave_requests`, and `attendance_notes` tables when absent. Existing SQLite databases may still need migrations for unrelated schema changes; `db.create_all()` does not alter existing columns.
-- Face matching uses cosine similarity. The admin threshold is expected to be between `0` and `1`; values above `1` fall back to the default `0.4`.
+- Face matching uses cosine similarity with four admin-configurable thresholds (`ai_threshold=0.55`, `same_person_angle_threshold=0.50`, `liveness_threshold=0.85`, `min_human_det_score=0.68`). Each must be between `0` and `1`; out-of-range values fall back to their code defaults. See **Live Multi-Angle Registration & Face Recognition Thresholds** above for details and benchmarks.
 - Attendance requires InsightFace RGB liveness to classify the current face as live, then asks the user to turn toward a randomized video edge and return to the starting position. Liveness is checked during the challenge and again on the final attendance capture. Frames are sampled from the server camera stream and kept in memory. This provides a model-based passive check plus an active challenge, but is not a guarantee against sophisticated replay, masks, or camera injection. InsightFace pretrained model weights are for non-commercial research use only. Camera and challenge state are process-local, so multi-worker deployment needs shared server-side storage.
 - The application stores face photographs and NumPy embeddings locally. Production deployments should use protected storage, backups, access controls, and a documented biometric retention policy.
 - Administrators manage campus-wide holiday ranges and leave records; users may submit leave requests for approval. Approved leave and holidays appear as separate statuses in attendance reports without preventing scans. If an attendance record exists on a holiday or approved leave date, it remains Present and receives an automatic remark that admins can edit.

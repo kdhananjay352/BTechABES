@@ -32,7 +32,7 @@
         <form method="post" action="{{ url_for('main.mark_all_notifications_read') }}">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
           <input type="hidden" name="return_to" value="{{ notification_return_to }}" />
-          <button type="submit" class="btn btn-sm btn-outline-primary" style="color: brown;">
+          <button type="submit" class="btn btn-sm btn-outline-primary">
             <i class="fa-solid fa-check-double me-1" aria-hidden="true"></i>Mark all read
           </button>
         </form>
